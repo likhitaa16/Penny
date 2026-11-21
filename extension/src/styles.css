@@ -110,3 +110,9 @@ button:disabled { opacity: .55; cursor: default; }
   .sliding .penguin { animation: none; }
   .ice { transition: none; }
 }
+.finish { margin-top: 18px; }
+.domain-settings { margin-top: 14px; padding: 10px 13px; border: 1px solid #cadde8; border-radius: 12px; background: #f5fafc; font-size: .87rem; }
+.domain-settings summary { cursor: pointer; font-weight: 700; }
+.domain-settings form { display: grid; gap: 8px; margin-top: 10px; justify-items: start; }
+.domain-settings textarea { width: 100%; box-sizing: border-box; border: 1px solid #cadde8; border-radius: 8px; padding: 8px; background: white; }
+.domain-settings textarea:focus-visible { outline: 3px solid #28738f; outline-offset: 2px; }

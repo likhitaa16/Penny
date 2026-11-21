@@ -1,9 +1,14 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { advance, durations, tasks, thawMs, type Action, type Session } from './session'
+import { defaultDomains, domainKey } from './blocker'
+import { advance, canFinish, durations, tasks, thawMs, type Action, type Session } from './session'
 import './styles.css'
 
 const key = 'pennySession'
+
+function initialAction() {
+  return new URLSearchParams(location.search).has('pause') ? 'BLOCKED' : 'SETUP'
+}
 
 function clock(ms: number) {
   const seconds = Math.ceil(Math.max(0, ms) / 1000)
@@ -15,22 +20,27 @@ function useSession() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [now, setNow] = useState(Date.now)
+  const [domains, setDomains] = useState(defaultDomains)
 
   const state = saved && advance(saved, now)
 
-  async function send(action?: Action) {
+  async function send(action?: Action, domainInput?: string) {
     setBusy(true)
     try {
       const view = action && action.type !== 'END' && state
         ? { step: state.step, deadline: state.deadline }
         : undefined
-      const result = await chrome.runtime.sendMessage({ channel: key, action, view })
+      const result = await chrome.runtime.sendMessage({ channel: key, action, view, domainInput })
       if (!result?.state) throw new Error(result?.error)
       setSaved(result.state)
+      setDomains(result.domains)
+      if (action?.type === 'BLOCKED' && location.search) history.replaceState(null, '', location.pathname)
       setNow(Date.now())
       setError('')
-    } catch {
-      setError('Penny could not reach session storage. Open this page from the installed extension and try again.')
+      return true
+    } catch (error) {
+      setError(error instanceof Error && error.message ? error.message : 'Penny could not save your session.')
+      return false
     } finally {
       setBusy(false)
     }
@@ -38,10 +48,12 @@ function useSession() {
 
   useEffect(() => {
     const changed: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
-      if (area === 'local' && changes[key]?.newValue) setSaved(changes[key].newValue as Session)
+      if (area !== 'local') return
+      if (changes[key]?.newValue) setSaved(changes[key].newValue as Session)
+      if (changes[domainKey]) setDomains((changes[domainKey].newValue as string[] | undefined) ?? defaultDomains)
     }
     chrome.storage.onChanged.addListener(changed)
-    void send({ type: 'SETUP' })
+    void send({ type: initialAction() })
     const timer = window.setInterval(() => setNow(Date.now()), 200)
     return () => {
       chrome.storage.onChanged.removeListener(changed)
@@ -56,7 +68,7 @@ function useSession() {
     return () => window.clearTimeout(timer)
   }, [deadline])
 
-  return { state, now, busy, error, send }
+  return { state, domains, now, busy, error, send }
 }
 
 function Penguin({ sliding = false }: { sliding?: boolean }) {
@@ -67,7 +79,8 @@ function Penguin({ sliding = false }: { sliding?: boolean }) {
 }
 
 function App() {
-  const { state, now, busy, error, send } = useSession()
+  const { state, domains, now, busy, error, send } = useSession()
+  const [domainDraft, setDomainDraft] = useState<string | null>(null)
   const [pivot, setPivot] = useState('')
   const act = (action: Action) => () => void send(action)
   const button = (label: string, action: Action, style = '', disabled = false) =>
@@ -87,7 +100,7 @@ function App() {
 
     <section className="panel">
       {error && <p role="alert" className="notice">{error}</p>}
-      {!state && (error ? button('Try again', { type: 'SETUP' }) : <p>Opening your session…</p>)}
+      {!state && (error ? button('Try again', { type: initialAction() }) : <p>Opening your session…</p>)}
       {state?.phase === 'IDLE' && <>
         <div className="intro">
           <div><p className="eyebrow">Session setup {remaining > 0 && `· ${clock(remaining)}`}</p>
@@ -127,7 +140,8 @@ function App() {
       </div>}
 
       {state?.phase === 'CARE_LOCK' && task && <div className="center">
-        <p className="eyebrow">Care pause · {state.queue.length} {state.queue.length === 1 ? 'task' : 'tasks'} left</p>
+        <Penguin />
+        <p className="eyebrow">Care Pause · {state.queue.length} {state.queue.length === 1 ? 'task' : 'tasks'} left</p>
         <h1>{task.name}</h1>
         <div className="ice-wrap" style={{ '--ice': `${remaining / thawMs * 100}%` } as CSSProperties} aria-hidden="true">
           <div className="ice" /><span className="coin">1</span>
@@ -135,7 +149,10 @@ function App() {
         {state.deadline !== null ? <>
           <p className="timer" aria-label="Thaw time remaining">{clock(remaining)}</p>
           <p>Finish before the ice thaws to earn {state.power ? '2 pennies' : 'a penny'}.</p>
-          {button('I did it', { type: 'COMPLETE' }, 'primary')}
+          <div className="options justify-center">
+            {button('I did it', { type: 'COMPLETE' }, 'primary')}
+            {canFinish(state) && button('5-Min Finish Buffer', { type: 'FINISH_BUFFER' }, 'finish')}
+          </div>
         </> : <>
           <p>The ice thawed. What feels right for you now?</p>
           <div className="options justify-center">
@@ -164,8 +181,9 @@ function App() {
 
       {state?.phase === 'BUFFER_5M' && <div className="center">
         <Penguin />
-        <p className="eyebrow">Five-minute buffer</p><h1>Take a breath.</h1>
-        <p>Focus resumes when the buffer ends.</p>
+        <p className="eyebrow">{state.queue.length ? '5-Min Finish Buffer' : 'Five-minute buffer'}</p>
+        <h1>{state.queue.length ? 'Wrap up what you’re doing.' : 'Take a breath.'}</h1>
+        <p>{state.queue.length ? 'Care Pause starts when the buffer ends.' : 'Focus resumes when the buffer ends.'}</p>
         <p className="timer" aria-label="Buffer time remaining">{clock(remaining)}</p>
       </div>}
 
@@ -190,10 +208,25 @@ function App() {
       </div>}
     </section>
 
+    {state && <details className="domain-settings">
+      <summary>Distracting domains</summary>
+      <form onSubmit={async event => {
+        event.preventDefault()
+        if (domainDraft !== null && await send(undefined, domainDraft)) setDomainDraft(null)
+      }}>
+        <label htmlFor="domains">One domain per line. Subdomains are included.</label>
+        <textarea id="domains" rows={4} value={domainDraft ?? domains.join('\n')}
+          onChange={event => setDomainDraft(event.target.value)} />
+        <button disabled={busy || domainDraft === null}>Save domains</button>
+      </form>
+    </details>}
+
     {state && <footer className="demo flex flex-wrap items-center gap-2">
       <strong>Demo Mode</strong>
       {button('Fast-forward timer', { type: 'SKIP' }, '', state.deadline === null)}
-      {button('Trigger Care Pause', { type: 'DEMO_CARE' }, '', state.phase !== 'FOCUS')}
+      {button('Simulate blocked site', { type: 'BLOCKED' }, '', state.phase !== 'FOCUS')}
+      {button('Finish buffer now', { type: 'SKIP_BUFFER' }, '', state.phase !== 'BUFFER_5M')}
+      {button('Brain Fog / Stuck', { type: 'FOG' }, '', state.phase !== 'FOCUS' || !state.brainFog)}
     </footer>}
   </main>
 }

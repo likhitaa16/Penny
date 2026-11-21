@@ -7,8 +7,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     rollupOptions: {
-      input: { index: 'index.html', background: 'src/background.ts' },
-      output: { entryFileNames: chunk => chunk.name === 'background' ? 'background.js' : 'assets/[name]-[hash].js' },
+      input: { index: 'index.html', background: 'src/background.ts', widget: 'src/widget.ts' },
+      output: { entryFileNames: chunk => ['background', 'widget'].includes(chunk.name) ? `${chunk.name}.js` : 'assets/[name]-[hash].js' },
     },
   },
 })

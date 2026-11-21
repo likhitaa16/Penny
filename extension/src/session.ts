@@ -19,6 +19,7 @@ export interface Session {
   phase: Phase
   step: number
   deadline: number | null
+  finishUsed?: boolean
   setupStarted: boolean
   minutes: number
   brainFog: boolean
@@ -34,7 +35,7 @@ export interface Session {
 }
 
 export type Action =
-  | { type: 'SETUP' | 'START' | 'FOG' | 'COMPLETE' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'POWER' | 'END' | 'NEW' | 'SKIP' | 'DEMO_CARE' }
+  | { type: 'SETUP' | 'START' | 'FOG' | 'COMPLETE' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'POWER' | 'END' | 'NEW' | 'SKIP' | 'BLOCKED' | 'FINISH_BUFFER' | 'SKIP_BUFFER' }
   | { type: 'MINUTES'; minutes: number }
   | { type: 'BRAIN_FOG'; enabled: boolean }
   | { type: 'TASK' | 'PIVOT'; task: Task }
@@ -54,7 +55,7 @@ function focus(state: Session, now: number) {
 }
 
 function care(state: Session, now: number) {
-  return enter({ ...state, queue: [...state.selected] }, 'CARE_LOCK', now + thawMs)
+  return enter({ ...state, finishUsed: false, queue: [...state.selected] }, 'CARE_LOCK', now + thawMs)
 }
 
 function buffer(state: Session, now: number) {
@@ -75,7 +76,7 @@ export function advance(state: Session, now: number): Session {
       case 'IDLE':
       case 'CARE_LOCK':
       case 'RECAP':
-        return enter(state, state.phase, null)
+        return enter(state.phase === 'CARE_LOCK' ? { ...state, finishUsed: true } : state, state.phase, null)
       case 'FOCUS':
         state = care(state, at)
         break
@@ -83,11 +84,18 @@ export function advance(state: Session, now: number): Session {
         state = nextTask(state, at)
         break
       case 'BUFFER_5M':
-        state = focus(state, at)
+        state = state.queue.length
+          ? enter(state, 'CARE_LOCK', at + thawMs)
+          : focus(state, at)
         break
     }
   }
   return state
+}
+
+export function canFinish(state: Session) {
+  return state.phase === 'CARE_LOCK' && state.deadline !== null &&
+    !state.finishUsed && state.queue.length === state.selected.length
 }
 
 export function reduce(saved: Session, action: Action, now: number): Session {
@@ -113,7 +121,11 @@ export function reduce(saved: Session, action: Action, now: number): Session {
         ? focus(state, now) : state
     case 'FOG':
       return state.phase === 'FOCUS' && state.brainFog ? care(state, now) : state
-    case 'DEMO_CARE':
+    case 'FINISH_BUFFER':
+      return canFinish(state) ? enter({ ...state, finishUsed: true }, 'BUFFER_5M', now + bufferMs) : state
+    case 'SKIP_BUFFER':
+      return state.phase === 'BUFFER_5M' ? advance({ ...state, deadline: now }, now) : state
+    case 'BLOCKED':
       return state.phase === 'FOCUS' ? care(state, now) : state
     case 'COMPLETE': {
       if (state.phase !== 'CARE_LOCK' || state.deadline === null) return state
