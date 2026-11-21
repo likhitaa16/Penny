@@ -1,73 +1,106 @@
 import { useEffect, useRef, useState } from 'react'
-import { geminiDiagnostic, missingGeminiKey, verifyWithGemini } from './gemini'
+import { geminiDiagnostic, visionUnavailable, verifyWithGemini } from './gemini'
 import type { CareTask, CheckMethod } from './session'
-import { captureFrame, checkCamera } from './vision'
+import { captureFrame } from './vision'
 
 interface Props {
   task: CareTask
   time: string
   lightingDemo: boolean
   apiKey: string
-  apiKeySource: string
+  waitForCamera?: boolean
+  onDefer?: () => void
   onClose: () => void
   onPass: (method: CheckMethod) => Promise<boolean>
 }
 
-export function Verification({ task, time, lightingDemo, apiKey, apiKeySource, onClose, onPass }: Props) {
+function stopCamera(video: HTMLVideoElement) {
+  const stream = video.srcObject
+  video.srcObject = null
+  if (stream instanceof MediaStream) stream.getTracks().forEach(track => track.stop())
+}
+
+export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, onDefer, onClose, onPass }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const video = useRef<HTMLVideoElement>(null)
-  const frame = useRef<HTMLCanvasElement | null>(null)
   const operation = useRef<AbortController | null>(null)
+  const captureInterval = useRef<number | undefined>(undefined)
+  const [delay, setDelay] = useState(0)
+  const [countdown, setCountdown] = useState<number | null>(null)
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [committing, setCommitting] = useState(false)
-  const [canSend, setCanSend] = useState(false)
-  const [retake, setRetake] = useState(false)
-  const offline = task.isCustom && !apiKey
-  const showCamera = !lightingDemo && !offline
-  const [note, setNote] = useState(lightingDemo ? 'The lighting was hard to read. Try a quick check-in.' : 'Opening the camera…')
-
-  function releaseFrame() {
-    if (frame.current) frame.current.width = 0
-    frame.current = null
-  }
+  const [preview, setPreview] = useState<string | null>(null)
+  const offline = !apiKey
+  const [cameraEnabled, setCameraEnabled] = useState(!waitForCamera)
+  const showCamera = cameraEnabled && !lightingDemo && !offline
+  const [note, setNote] = useState(lightingDemo ? 'The lighting was hard to read. Try a quick check-in.' : waitForCamera ? 'Ready for your scheduled care task.' : 'Opening the camera…')
 
   useEffect(() => {
     dialog.current?.showModal()
-    let stream: MediaStream | undefined
+    return () => {
+      window.clearInterval(captureInterval.current)
+      operation.current?.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    const target = video.current
+    if (!showCamera || preview || !target) return
     let closed = false
-    async function startCamera() {
+    async function startCamera(target: HTMLVideoElement) {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
+        const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
           audio: false,
         })
-        if (closed || !video.current) {
+        if (closed) {
           stream.getTracks().forEach(track => track.stop())
           return
         }
-        video.current.srcObject = stream
-        setNote(task.isCustom ? 'Show the task or clear evidence of it in the frame.' : 'Move naturally as you capture the check.')
+        target.srcObject = stream
+        setNote('Show the task or clear evidence of it in the frame.')
       } catch {
         if (!closed) setNote('The camera is unavailable. You can still use Quick Check-In.')
       }
     }
-    if (showCamera) {
-      setReady(false)
-      void startCamera()
-    }
+    setReady(false)
+    setNote('Opening the camera…')
+    void startCamera(target)
     return () => {
       closed = true
-      operation.current?.abort()
-      stream?.getTracks().forEach(track => track.stop())
-      releaseFrame()
+      stopCamera(target)
     }
-  }, [showCamera, task.isCustom])
+  }, [showCamera, preview])
+
+  function cancelCountdown() {
+    window.clearInterval(captureInterval.current)
+    captureInterval.current = undefined
+    setCountdown(null)
+  }
+
+  function startCapture() {
+    if (!ready || busy || committing || captureInterval.current !== undefined) return
+    if (!delay) {
+      void runCheck()
+      return
+    }
+    const target = performance.now() + delay * 1000
+    setCountdown(delay)
+    captureInterval.current = window.setInterval(() => {
+      const seconds = Math.ceil((target - performance.now()) / 1000)
+      if (seconds > 0) {
+        setCountdown(seconds)
+        return
+      }
+      cancelCountdown()
+      void runCheck()
+    }, 100)
+  }
 
   async function accept(method: CheckMethod) {
+    cancelCountdown()
     operation.current?.abort()
-    releaseFrame()
-    setCanSend(false)
     setBusy(false)
     setCommitting(true)
     if (!await onPass(method)) {
@@ -76,55 +109,34 @@ export function Verification({ task, time, lightingDemo, apiKey, apiKeySource, o
     }
   }
 
-  async function runCheck(kind: 'custom' | 'local' | 'fallback') {
-    const cloud = kind !== 'local'
-    if (cloud && !apiKey) return
-    if (kind === 'fallback' ? !frame.current : !video.current) return
+  async function runCheck() {
+    if (!apiKey || !video.current) return
     const controller = new AbortController()
     operation.current?.abort()
     operation.current = controller
     setBusy(true)
-    setCanSend(false)
-    setRetake(false)
-    setNote(cloud ? 'Checking one frame with Gemini…' : 'Checking lighting and movement on your device…')
+    setNote('Checking one frame with Gemini…')
+    let jpeg: string | undefined
     try {
-      if (kind === 'custom' && video.current) {
-        releaseFrame()
-        frame.current = captureFrame(video.current)
-      }
-      if (cloud && frame.current) {
-        const captured = frame.current
-        const result = await verifyWithGemini(apiKey, task, captured, AbortSignal.any([
-          controller.signal, AbortSignal.timeout(12_000),
-        ]))
-        if (controller.signal.aborted) return
-        if (result.verified && result.confidence >= .75) await accept('gemini')
-        else {
-          setRetake(true)
-          setNote(!result.verified && result.note.trim()
-            ? result.note
-            : 'The evidence wasn’t clear enough. Try showing the task more clearly.')
-        }
-      } else if (video.current) {
-        releaseFrame()
-        const result = await checkCamera(video.current, controller.signal)
-        frame.current = result.frame
-        if (result.verified) await accept('local')
-        else {
-          setCanSend(Boolean(apiKey && result.frame))
-          setNote(`${result.note} Try again or use Quick Check-In.`)
-          if (!apiKey) releaseFrame()
-        }
+      jpeg = captureFrame(video.current)
+      setPreview(jpeg)
+      stopCamera(video.current)
+      const result = await verifyWithGemini(apiKey, task, jpeg, AbortSignal.any([
+        controller.signal, AbortSignal.timeout(12_000),
+      ]))
+      if (controller.signal.aborted) return
+      if (result.verified) {
+        await accept('gemini')
+      } else {
+        setNote(result.note.trim() || 'This photo didn’t show enough of the task. Try another angle or use Quick Check-In.')
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setRetake(task.isCustom)
-        setNote(cloud
-          ? `${geminiDiagnostic(error, apiKeySource)} Quick Check-In is available.`
+        setNote(jpeg
+          ? `${geminiDiagnostic(error, 'vision')} Quick Check-In is available.`
           : 'A camera frame wasn’t ready. Try again or use Quick Check-In.')
       }
     } finally {
-      if (cloud) releaseFrame()
       if (!controller.signal.aborted) setBusy(false)
     }
   }
@@ -135,17 +147,36 @@ export function Verification({ task, time, lightingDemo, apiKey, apiKeySource, o
       <div><p className="eyebrow">Care task check-in · {time}</p><h2 id="verify-title">{task.name}</h2></div>
       <button type="button" aria-label="Close check-in" onClick={onClose}>Close</button>
     </div>
-    {showCamera && <video ref={video} onLoadedData={() => setReady(true)} autoPlay muted playsInline aria-label="Live webcam preview" />}
-    <p role="status">{offline ? missingGeminiKey : note}</p>
-    {showCamera && task.isCustom && <p className="capture-privacy">Capture sends one photo and the task label to Gemini.</p>}
+    {showCamera && task.id === 'eyes' && !preview &&
+      <p className="capture-instruction">Please close your eyes or cover them to show resting your eyes.</p>}
+    <p className="capture-status" role="status">{offline && !lightingDemo ? visionUnavailable : note}</p>
+    {showCamera && <div className="capture-preview">
+      {preview
+        ? <img src={preview} alt="Captured photo for this check-in" />
+        : <video ref={video} onLoadedData={() => setReady(true)} autoPlay muted playsInline aria-label="Live webcam preview" />}
+      {countdown !== null && <span className="capture-countdown" role="timer" aria-label="Seconds until capture">{countdown}s</span>}
+    </div>}
+    {showCamera && !preview && <label className="capture-timer-control">
+      Capture timer
+      <select value={delay} disabled={countdown !== null || busy || committing}
+        onChange={event => setDelay(Number(event.target.value))}>
+        <option value={0}>Off (instant)</option>
+        <option value={5}>5 seconds</option>
+        <option value={10}>10 seconds</option>
+      </select>
+    </label>}
     <div className="options">
-      {showCamera && <button type="button" disabled={!ready || busy || committing}
-        onClick={() => void runCheck(task.isCustom ? 'custom' : 'local')}>{retake ? 'Retake Photo' : 'Capture Check'}</button>}
+      {showCamera && (preview
+        ? <button type="button" disabled={busy || committing} onClick={() => {
+          setReady(false)
+          setPreview(null)
+        }}>Retake Photo</button>
+        : countdown !== null
+          ? <button type="button" onClick={cancelCountdown}>Cancel timer</button>
+          : <button type="button" disabled={!ready || busy || committing} onClick={startCapture}>Capture Check</button>)}
+      {!cameraEnabled && !offline && <button type="button" onClick={() => setCameraEnabled(true)}>Open camera</button>}
+      {onDefer && <button type="button" disabled={committing} onClick={onDefer}>5 more mins</button>}
       <button className="check-primary" type="button" disabled={committing} onClick={() => void accept('quick')}>No Camera / Quick Check-In</button>
     </div>
-    {canSend && <div className="cloud-check">
-      <p>This sends one captured frame and the task name to Gemini.</p>
-      <button type="button" disabled={busy || committing} onClick={() => void runCheck('fallback')}>Send one frame to Gemini</button>
-    </div>}
   </dialog>
 }

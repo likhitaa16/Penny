@@ -1,10 +1,9 @@
-import { defaultDomains, domainKey, matchesDomain, parseDomains, pausePath, rulesFor } from './blocker'
 import { advance, initial, reduce, careTasks, type Action, type Session, type WidgetState } from './session'
 
 const key = 'pennySession'
 const workspace = chrome.runtime.getURL('index.html')
 type View = Pick<Session, 'step' | 'phaseEndsAt'>
-type Request = { action?: Action; view?: View; domainInput?: string; openCare?: boolean }
+type Request = { action?: Action; view?: View; openCare?: boolean }
 let pending: Promise<unknown> = Promise.resolve()
 const widgetKey = 'pennyWidgetState'
 const storageReady = Promise.all([
@@ -12,7 +11,6 @@ const storageReady = Promise.all([
   chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }),
 ])
 void storageReady.catch(console.error)
-let rulesSignature: string | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let armedFor: number | null = null
 
@@ -35,8 +33,8 @@ async function armTimer(phaseEndsAt: number | null) {
   }
 }
 
-function widgetState({ phase, phaseEndsAt, minutes, balance, brainFog, step, previewWidget, queue, customTasks }: Session): WidgetState {
-  return { phase, phaseEndsAt, minutes, balance, brainFog, step, previewWidget, task: careTasks({ customTasks }).find(task => task.id === queue[0])?.name }
+function widgetState({ phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes, balance, brainFog, step, previewWidget, queue, customTasks }: Session): WidgetState {
+  return { phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes, balance, brainFog, step, previewWidget, task: careTasks({ customTasks }).find(task => task.id === queue[0])?.name }
 }
 
 function showsWidget(state?: Session) {
@@ -68,12 +66,6 @@ async function openWorkspace() {
   else await chrome.tabs.create({ url: workspace })
 }
 
-async function redirectOpenTab(tab: chrome.tabs.Tab, domains: string[]) {
-  if (tab.id === undefined || tab.pendingUrl || !tab.url || !matchesDomain(tab.url, domains)) return false
-  await chrome.tabs.update(tab.id, { url: chrome.runtime.getURL(pausePath) })
-  return true
-}
-
 async function injectWidget(tab: chrome.tabs.Tab) {
   if (tab.id !== undefined && /^https?:/.test(tab.url ?? '')) {
     // Chrome can restrict injection on some pages even with host access.
@@ -81,42 +73,39 @@ async function injectWidget(tab: chrome.tabs.Tab) {
   }
 }
 
-function update({ action, view, domainInput }: Request = {}) {
+function update({ action, view }: Request = {}) {
   const operation = pending.then(async () => {
     await storageReady
-    const snapshot = await chrome.storage.local.get([key, domainKey])
-    const stored = snapshot[key] as (Session & { deadline?: number | null }) | undefined
+    const snapshot = await chrome.storage.local.get(key)
+    const stored = snapshot[key] as (Session & {
+      deadline?: number | null
+      reflectionPending?: unknown
+      reflections?: unknown
+      power?: unknown
+    }) | undefined
     let saved = stored
-    if (stored && !('phaseEndsAt' in (stored as Partial<Session>))) {
-      const { deadline, ...rest } = stored
-      saved = { ...rest, phaseEndsAt: deadline ?? null }
+    if (stored && (!('phaseEndsAt' in (stored as Partial<Session>)) ||
+        'reflectionPending' in stored || 'reflections' in stored || 'power' in stored)) {
+      const { deadline, reflectionPending: _pendingReflection, reflections: _reflections, power: _legacyPower, ...rest } = stored
+      saved = { ...rest, phaseEndsAt: rest.phaseEndsAt === undefined ? deadline ?? null : rest.phaseEndsAt }
     }
-    const domains = typeof domainInput === 'string'
-      ? parseDomains(domainInput)
-      : (snapshot[domainKey] as string[] | undefined) ?? defaultDomains
     const now = Date.now()
     const current = advance(saved ?? initial, now)
     const matches = !view || (view.step === current.step && view.phaseEndsAt === current.phaseEndsAt)
     const next = action && matches ? reduce(current, action, now) : current
 
-    const rules = rulesFor(next.phase, domains)
-    const signature = JSON.stringify(rules)
-    if (signature !== rulesSignature) {
-      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [1], addRules: rules })
-      rulesSignature = signature
-    }
-    const changes: Record<string, unknown> = {}
-    if (next !== stored) changes[key] = next
-    if (typeof domainInput === 'string') changes[domainKey] = domains
-    if (Object.keys(changes).length) await chrome.storage.local.set(changes)
     if (next !== stored) {
+      await chrome.storage.local.set({ [key]: next })
       await chrome.storage.session.set({ [widgetKey]: widgetState(next) })
+      if (next.phase === 'CARE_LOCK' && next.checkpointResumeQueue && saved?.phase !== 'CARE_LOCK') {
+        void openWorkspace().catch(console.error)
+      }
       if (showsWidget(next) || showsWidget(saved)) {
         void refreshWidgets(next, showsWidget(next) && !showsWidget(saved)).catch(console.error)
       }
     }
     await armTimer(next.phaseEndsAt)
-    return { state: next, domains, enteredCare: current.phase === 'FOCUS' && next.phase === 'CARE_LOCK' }
+    return { state: next, enteredCare: current.phase === 'FOCUS' && next.phase === 'CARE_LOCK' }
   })
   pending = operation.catch(console.error)
   return operation
@@ -124,9 +113,9 @@ function update({ action, view, domainInput }: Request = {}) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id || message?.channel !== key) return
-  const fromWorkspace = sender.url === workspace || sender.url?.startsWith(workspace + '?')
+  const fromWorkspace = sender.url?.split(/[?#]/, 1)[0] === workspace
   const fromWidget = !fromWorkspace && sender.tab && sender.frameId === 0
-  if (!fromWorkspace && (!fromWidget || (message.action && message.action.type !== 'FOG') || message.domainInput !== undefined)) return
+  if (!fromWorkspace && (!fromWidget || (message.action && message.action.type !== 'FOG'))) return
   void update(message).then(async result => {
     if (fromWidget && result.state.phase === 'CARE_LOCK' &&
         (message.openCare === true || (result.enteredCare && message.action?.type === 'FOG'))) {
@@ -147,13 +136,16 @@ function restoreWidgets() {
   }).catch(console.error)
 }
 chrome.runtime.onStartup.addListener(restoreWidgets)
-chrome.runtime.onInstalled.addListener(restoreWidgets)
+chrome.runtime.onInstalled.addListener(() => {
+  // Clean up the former distraction list from older installations.
+  void chrome.storage.local.remove('pennyBlockedDomains').catch(console.error)
+  restoreWidgets()
+})
 chrome.action.onClicked.addListener(() => { void openWorkspace().catch(console.error) })
 chrome.tabs.onActivated.addListener(({ tabId }) => {
-  void update().then(async ({ state, domains }) => {
+  void update().then(async ({ state }) => {
     if (!showsWidget(state)) return
     const tab = await chrome.tabs.get(tabId)
-    if (state.phase === 'FOCUS' && await redirectOpenTab(tab, domains)) return
     await injectWidget(tab)
   }).catch(console.error)
 })

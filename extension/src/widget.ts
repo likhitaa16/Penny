@@ -3,8 +3,19 @@ import type { WidgetState } from './session'
 (() => {
   const scope = globalThis as typeof globalThis & { pennyWidgetLoaded?: boolean }
   if (scope.pennyWidgetLoaded) return
+  let iglooUrl: string
+  let pennyUrl: string
+  try {
+    if (!globalThis.chrome?.runtime?.id) return
+    iglooUrl = chrome.runtime.getURL('igloo.png')
+    pennyUrl = chrome.runtime.getURL('penny-48.png')
+  } catch {
+    return
+  }
   scope.pennyWidgetLoaded = true
 
+  const lifetime = new AbortController()
+  const removeListeners: (() => void)[] = []
   const key = 'pennySession'
   let state: WidgetState | undefined
   let tick: number | undefined
@@ -43,7 +54,7 @@ import type { WidgetState } from './session'
   grip.title = 'Drag Penny or use the arrow keys to move it'
   grip.setAttribute('aria-label', 'Move Penny widget')
   const icon = document.createElement('img')
-  icon.src = chrome.runtime.getURL('igloo.png')
+  icon.src = iglooUrl
   icon.width = icon.height = 19
   icon.alt = ''
   const balance = document.createElement('span')
@@ -83,7 +94,7 @@ import type { WidgetState } from './session'
     .card { display:grid;justify-items:center;text-align:center;gap:10px;box-sizing:border-box;
       width:min(100%,440px);padding:clamp(16px,5vw,32px);background:#fcfeff;border:1px solid #d4e4ed;
       border-radius:24px;box-shadow:0 16px 50px #26445b19; }
-    img { width:56px;height:56px; }
+    img { width:48px;height:48px;image-rendering:pixelated; }
     h1,p { margin:0; }
     h1 { font-size:clamp(24px,7vw,36px);line-height:1.1; }
     .eyebrow { color:#27637a;font-size:14px;font-weight:750; }
@@ -97,7 +108,9 @@ import type { WidgetState } from './session'
   screen.className = 'screen'
   const card = document.createElement('div')
   card.className = 'card'
-  const careIcon = icon.cloneNode() as HTMLImageElement
+  const careIcon = document.createElement('img')
+  careIcon.src = pennyUrl
+  careIcon.alt = ''
   const heading = document.createElement('p')
   heading.className = 'eyebrow'
   heading.textContent = 'Care Pause'
@@ -110,7 +123,7 @@ import type { WidgetState } from './session'
   openCare.type = 'button'
   openCare.textContent = 'Open Penny'
   openCare.onclick = () => {
-    void chrome.runtime.sendMessage({ channel: key, openCare: true }).catch(() => {})
+    void send({ openCare: true })
   }
   card.append(careIcon, heading, taskTitle, careTime, explanation, openCare)
   screen.append(card)
@@ -122,8 +135,52 @@ import type { WidgetState } from './session'
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
   }
 
-  function requestState() {
-    return chrome.runtime.sendMessage({ channel: key }).then(reply => sync(reply?.state))
+  function dispose() {
+    if (lifetime.signal.aborted) return
+    lifetime.abort()
+    window.clearInterval(tick)
+    window.clearTimeout(timer)
+    for (const remove of removeListeners) {
+      try { remove() } catch { /* Chrome may have invalidated the API already. */ }
+    }
+    removeListeners.length = 0
+    unmount()
+  }
+
+  function unmount() {
+    host.remove()
+    if (overlay.open) overlay.close()
+    overlay.remove()
+  }
+
+  function runtime() {
+    if (lifetime.signal.aborted) return
+    try {
+      const api = globalThis.chrome?.runtime
+      const id = api?.id
+      if (api && id) return { api, id }
+    } catch {
+      // An invalidated context may throw even while reading runtime properties.
+    }
+    dispose()
+  }
+
+  async function send(payload: { openCare?: boolean; action?: { type: 'FOG' }; view?: Pick<WidgetState, 'step' | 'phaseEndsAt'> } = {}) {
+    const context = runtime()
+    if (!context) return
+    try {
+      const reply = await context.api.sendMessage({ channel: key, ...payload })
+      if (runtime()) return reply
+    } catch (error) {
+      if (error instanceof Error && /extension context invalidated/i.test(error.message)) dispose()
+      else runtime()
+    }
+  }
+
+  async function requestState() {
+    const reply = await send()
+    if (reply?.state) sync(reply.state)
+    else syncedPhaseEnd = undefined
   }
 
   function schedule(phaseEndsAt: number | null) {
@@ -136,23 +193,19 @@ import type { WidgetState } from './session'
   }
 
   function refresh() {
+    if (!runtime()) return
     const visible = state && (state.phase === 'FOCUS' || state.phase === 'BUFFER_5M' ||
       state.phase === 'CARE_LOCK' || (state.phase === 'IDLE' && state.previewWidget))
-    if (!state || !visible || !chrome.runtime.id) {
-      host.remove()
-      if (overlay.open) overlay.close()
-      overlay.remove()
+    if (!state || !visible) {
+      unmount()
       schedule(null)
-      if (tick !== undefined) window.clearInterval(tick)
-      tick = undefined
       return
     }
     schedule(state.phaseEndsAt)
-    tick ??= window.setInterval(refresh, 1000)
     const remaining = state.phaseEndsAt === null ? 0 : Math.max(0, state.phaseEndsAt - Date.now())
     if (state.phaseEndsAt !== null && !remaining && syncedPhaseEnd !== state.phaseEndsAt) {
       syncedPhaseEnd = state.phaseEndsAt
-      void requestState().catch(() => { syncedPhaseEnd = undefined })
+      void requestState()
     }
 
     if (state.phase === 'CARE_LOCK') {
@@ -175,14 +228,16 @@ import type { WidgetState } from './session'
     }
     if (!host.matches(':popover-open')) host.showPopover()
 
+    const displayRemaining = state.phase === 'FOCUS' && state.focusEndsAt !== undefined
+      ? Math.max(0, state.focusEndsAt - Date.now()) : remaining
     const status = {
       IDLE: ['Idle preview', 'Demo preview', 0],
       FOCUS: ['Focus', 'Focus time remaining', state.minutes * 60_000],
-      BUFFER_5M: ['Buffer', 'Buffer time remaining', 300_000],
+      BUFFER_5M: state.checkpointRest ? (['Care break', 'Time until focus resumes', 3_000] as const) : (['5 more mins', 'Time remaining before Care Pause', 300_000] as const),
     } as const
     const [label, timerLabel, duration] = status[state.phase as keyof typeof status]
-    const progress = duration ? Math.min(100, Math.ceil(remaining / duration * 100)) : 0
-    phase.textContent = duration && state.phaseEndsAt !== null ? `${label} · ${formatTime(remaining)}` : label
+    const progress = duration ? Math.min(100, Math.ceil(displayRemaining / duration * 100)) : 0
+    phase.textContent = duration && state.phaseEndsAt !== null ? `${label} · ${formatTime(displayRemaining)}` : label
     ice.setAttribute('aria-label', timerLabel)
     ice.setAttribute('aria-valuenow', String(progress))
     ice.title = timerLabel
@@ -202,16 +257,12 @@ import type { WidgetState } from './session'
   fog.onclick = async () => {
     if (!state) return
     fog.disabled = true
-    try {
-      const result = await chrome.runtime.sendMessage({
-        channel: key, action: { type: 'FOG' }, view: { step: state.step, phaseEndsAt: state.phaseEndsAt },
-      })
-      sync(result?.state)
-    } catch {
-      fog.title = 'Penny could not start the Care Pause. Try again.'
-    } finally {
-      fog.disabled = false
-    }
+    const reply = await send({
+      action: { type: 'FOG' }, view: { step: state.step, phaseEndsAt: state.phaseEndsAt },
+    })
+    if (reply?.state) sync(reply.state)
+    else if (!lifetime.signal.aborted) fog.title = 'Penny could not start the Care Pause. Try again.'
+    fog.disabled = false
   }
 
   let drag: { pointer: number; dx: number; dy: number } | undefined
@@ -233,23 +284,46 @@ import type { WidgetState } from './session'
     const rect = host.getBoundingClientRect()
     place(rect.left + delta[0], rect.top + delta[1])
   }
-  addEventListener('resize', () => { if (host.isConnected && x !== undefined && y !== undefined) place(x, y) })
   function sync(next?: WidgetState) {
-    if (!next || (state && next.step < state.step)) return
+    if (lifetime.signal.aborted || !next || (state && next.step < state.step)) return
     state = next
     refresh()
   }
 
-  chrome.runtime.onMessage.addListener((message, sender) => {
-    if (sender.id === chrome.runtime.id && message?.channel === key) sync(message.state)
-  })
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'session' && changes.pennyWidgetState) {
+  const context = runtime()
+  if (!context) return
+  const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, sender) => {
+    const id = runtime()?.id
+    if (id && sender.id === id && message?.channel === key) sync(message.state)
+  }
+  const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
+    if (runtime() && area === 'session' && changes.pennyWidgetState) {
       sync(changes.pennyWidgetState.newValue as WidgetState | undefined)
     }
-  })
+  }
+
+  try {
+    const messages = context.api.onMessage
+    const storageChanges = chrome.storage.onChanged
+    messages.addListener(onMessage)
+    removeListeners.push(() => messages.removeListener(onMessage))
+    storageChanges.addListener(onStorageChanged)
+    removeListeners.push(() => storageChanges.removeListener(onStorageChanged))
+  } catch {
+    dispose()
+    return
+  }
+
+  const { signal } = lifetime
+  addEventListener('resize', () => {
+    if (runtime() && host.isConnected && x !== undefined && y !== undefined) place(x, y)
+  }, { signal })
+  addEventListener('pagehide', event => { if (!event.persisted) dispose() }, { signal })
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void requestState().catch(() => {})
-  })
-  void requestState().catch(() => {})
+    if (!document.hidden) void requestState()
+  }, { signal })
+  // Chrome provides no reliable invalidation event to old content scripts. This
+  // also checks idle tabs whose widget is currently offscreen.
+  tick = window.setInterval(refresh, 1000)
+  void requestState()
 })()

@@ -2,14 +2,14 @@
 
 ## Product Overview
 Penny ("A penny for your thoughts") is a privacy-first study focus & self-care check-in companion featuring Penny the penguin.
-- Distracting sites pause behind a gentle Care Pause screen at study intervals or when the user clicks "Brain Fog / Stuck".
+- Open HTTP and HTTPS tabs pause behind a gentle Care Pause screen when a timer expires or when the user clicks "Brain Fog / Stuck". Penny’s extension pages stay accessible.
 - Users pick 3–5 physical care tasks before starting (e.g., drink water, brush teeth, stretch, step outside).
-- Economy: Start with 100 pennies. Each uncompleted task holds 1 penny inside a melting ice cube countdown. Completing in time earns +1 penny (Penny jumps onto an iceberg and slides). Letting the ice thaw completely forces a choice: lose the penny, redo, or pivot. 5 pennies can be spent on an Override or a 2x Power-Up.
+- Economy: Start with 100 pennies. Each uncompleted task holds 1 penny inside a melting ice cube countdown. Completing in time earns +1 penny (Penny jumps onto an iceberg and slides). Letting the ice thaw completely forces a choice: lose the penny, redo, or pivot. 5 pennies can be spent on an Override.
 - Status icon shows an igloo with a small cluster of pennies at the entrance.
 
 ## Tech Stack & Architecture
 - Frontend/Extension: React + TypeScript + Vite + Tailwind CSS (Chrome Manifest V3).
-- AI/ML: Local browser-side check first (Transformers.js / MediaPipe / webcam frame check with non-camera fallback) + Gemini API (`@google/genai`) via lightweight backend proxy or server route for custom task verification, reflection tagging, and end-of-session pattern summaries.
+- AI/ML: Transient webcam capture with a non-camera fallback, plus Gemini API (`@google/genai`) via lightweight backend proxy or server route for custom task verification and end-of-session pattern summaries.
 - Privacy: Never store raw webcam frames; keep camera processing local or transient.
 
 ## Hackathon Build Rules
