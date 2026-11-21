@@ -3,8 +3,9 @@ function sample(video: HTMLVideoElement, width: number) {
     throw new Error('Waiting for a camera frame.')
   }
   const canvas = document.createElement('canvas')
-  canvas.width = Math.min(width, video.videoWidth)
-  canvas.height = Math.max(1, Math.round(canvas.width * video.videoHeight / video.videoWidth))
+  const scale = Math.min(1, width / Math.max(video.videoWidth, video.videoHeight))
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('The camera frame could not be checked.')
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
@@ -21,6 +22,10 @@ function luminance(video: HTMLVideoElement) {
   }
   canvas.width = 0
   return values
+}
+
+export function captureFrame(video: HTMLVideoElement) {
+  return sample(video, 640).canvas
 }
 
 export async function checkCamera(video: HTMLVideoElement, signal: AbortSignal) {
@@ -44,6 +49,6 @@ export async function checkCamera(video: HTMLVideoElement, signal: AbortSignal) 
   return {
     verified,
     note: lit ? 'The local check didn’t see enough movement.' : 'The lighting was hard to read.',
-    frame: verified ? null : sample(video, 640).canvas,
+    frame: verified ? null : captureFrame(video),
   }
 }

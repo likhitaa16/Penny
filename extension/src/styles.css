@@ -227,3 +227,16 @@ button:disabled { opacity: .55; cursor: default; }
   .session-tools { gap: 4px; margin-top: 10px; padding-top: 6px; }
   .session-tools button, .care-actions button { font-size: .8rem; }
 }
+.demo-widget-toggle { display: inline-flex; align-items: center; gap: 5px; }
+.demo-widget-toggle input { accent-color: #17607d; }
+.task-choice { display:flex; min-width:0; align-items:stretch; gap:3px; }
+.task-choice button:first-child { flex:1; min-width:0; overflow-wrap:anywhere; }
+.task-choice .remove-task { padding-inline:7px; text-align:center; }
+.custom-task { display:grid; gap:4px; margin-top:10px; }
+.custom-task label { font-size:.85rem; font-weight:700; }
+.custom-task > div { display:flex; gap:6px; }
+.custom-task input {
+  flex:1; min-width:0; padding:6px 9px; border:1px solid #cadde8; border-radius:9px;
+  background:#f7fbfd; font-size:.9rem;
+}
+.capture-privacy { margin-top:6px; font-size:.83rem; }

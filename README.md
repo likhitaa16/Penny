@@ -20,7 +20,7 @@ Open the **Demo** pill for controls. Use **Simulate blocked site** or **Trigger 
 
 Edit **Distracting domains** to choose which sites redirect to Care Pause. The default list includes YouTube, X, Reddit, TikTok, and Instagram. The rules apply to top-level navigation and include subdomains. Study pages stay open.
 
-Choose **5-Min Finish Buffer** at the start of a Care Pause to resume browsing briefly. The pending care tasks return at the end of five minutes, with a fresh ice timer. During focus, the floating Penny widget shows the balance and time until the next Care Pause. Drag it by the igloo or use the arrow keys while its move button is focused.
+Choose **5-Min Finish Buffer** at the start of a Care Pause to resume browsing briefly. The pending care tasks return at the end of five minutes, with a fresh ice timer. During Focus, the buffer, and Care Pause, the floating Penny widget shows the balance and current countdown on regular web pages. In setup, open **Demo** and select **Preview widget in Idle** to try it before starting. Drag it by the igloo or use the arrow keys while its move button is focused.
 
 Penny saves the wallet, domain list, setup preferences, and active session in Chrome’s local extension storage. The Gemini key in `.env.example` is reserved for a future server-side integration.
 
@@ -32,4 +32,4 @@ For optional Gemini testing, enter a test API key under **Gemini settings**. The
 
 The three verification buttons in Demo Mode exercise the local pass, Gemini pass, and lighting fallback without using the camera or calling Gemini. The reward animation suspends blocking briefly. The focus timer resumes where it left off and an optional reflection card appears. Save a quick tag or note, or skip straight to the focus screen. Remaining care tasks carry forward to the next Care Pause.
 
-The study timer opens Recap when it reaches zero. **End session** also opens Recap. The recap shows the completed focus block, verified care tasks, net pennies, thaw choices, and a two-sentence insight. **Start New Session** keeps the wallet and setup preferences while clearing the previous session’s reflections and totals.
+When the focus or buffer timer ends, open web tabs show Care Pause even if Penny is closed. Completing the end-of-focus care queue opens Recap. **End session** opens Recap immediately. The recap shows the completed focus block, verified care tasks, net pennies, thaw choices, and a two-sentence insight. **Start New Session** keeps the wallet and setup preferences while clearing the previous session’s reflections and totals.
