@@ -16,7 +16,7 @@ Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacke
 
 Choose a study interval and three to five care tasks, then start focusing. The 20-second setup timer is a planning window. You can start as soon as you’re ready and keep editing if the timer runs out.
 
-Use **Simulate blocked site** or **Brain Fog / Stuck** in Demo Mode to enter care immediately. **Finish buffer now** skips the buffer, and **Fast-forward timer** advances the current countdown. Care tasks offer a local camera check and a no-camera Quick Check-In. Each task gets a 60-second thaw timer. An Override ends the current care pause and starts the buffer. A 2× Power-Up doubles the next completed task’s reward in the current session.
+Open the **Demo** pill for controls. Use **Simulate blocked site** or **Trigger Brain Fog** to enter care immediately. **Finish buffer now** skips the buffer, and **Fast-forward timer** advances the current countdown. Care tasks offer a local camera check and a no-camera Quick Check-In. Each task gets a 60-second thaw timer. An Override ends the current care pause and starts the buffer. A 2× Power-Up doubles the next completed task’s reward in the current session.
 
 Edit **Distracting domains** to choose which sites redirect to Care Pause. The default list includes YouTube, X, Reddit, TikTok, and Instagram. The rules apply to top-level navigation and include subdomains. Study pages stay open.
 
@@ -30,4 +30,6 @@ Select **Complete Care Task** to open the camera preview. **Capture Check** samp
 
 For optional Gemini testing, enter a test API key under **Gemini settings**. The key stays in extension-local settings and is accessible only to trusted extension contexts. After an inconclusive check, **Send one frame to Gemini** shares one transient frame and the task label. Penny never saves frames. The recap has an offline summary and can optionally send only aggregate session counts to Gemini. A shared deployment should use a server-side proxy with a server-owned key.
 
-The three verification buttons in Demo Mode exercise the local pass, Gemini pass, and lighting fallback without using the camera or calling Gemini. The reward animation suspends blocking briefly. Further pending tasks resume Care Lock. Completing the final pending task resumes Focus, and ending the session opens Recap.
+The three verification buttons in Demo Mode exercise the local pass, Gemini pass, and lighting fallback without using the camera or calling Gemini. The reward animation suspends blocking briefly. The focus timer resumes where it left off and an optional reflection card appears. Save a quick tag or note, or skip straight to the focus screen. Remaining care tasks carry forward to the next Care Pause.
+
+The study timer opens Recap when it reaches zero. **End session** also opens Recap. The recap shows the completed focus block, verified care tasks, net pennies, thaw choices, and a two-sentence insight. **Start New Session** keeps the wallet and setup preferences while clearing the previous session’s reflections and totals.

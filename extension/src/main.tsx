@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { defaultDomains, domainKey } from './blocker'
-import { geminiKey, generateRecap, localRecap } from './gemini'
+import { geminiKey, generateRecap, localRecap, tagReflection } from './gemini'
+import { ReflectionCard } from './ReflectionCard'
+import type { ReflectionTag } from './reflection'
 import { Verification } from './Verification'
 import { advance, canFinish, durations, tasks, thawMs, type Action, type CheckMethod, type Session } from './session'
 import './styles.css'
@@ -114,6 +116,7 @@ function RecapNote({ state, apiKey }: { state: Session; apiKey: string }) {
 function App() {
   const { state, domains, now, busy, error, send } = useSession()
   const [domainDraft, setDomainDraft] = useState<string | null>(null)
+  const [demoOpen, setDemoOpen] = useState(false)
   const [pivot, setPivot] = useState('')
   const [check, setCheck] = useState<{ step: number; demo: boolean }>()
   const [apiKey, setApiKey] = useState('')
@@ -143,6 +146,21 @@ function App() {
   const remaining = state?.deadline == null ? 0 : Math.max(0, state.deadline - now)
   const task = tasks.find(item => item.id === state?.queue[0])
   const canVerify = state?.phase === 'CARE_LOCK' && state.deadline !== null
+  const reflecting = state?.phase === 'FOCUS' && state.reflectionPending !== undefined
+  const net = state ? state.earned - state.lost - state.spent : 0
+  const thawChoices = state?.thawChoices
+  async function saveReflection(note: string, tag?: ReflectionTag, cloud?: boolean) {
+    const id = state?.reflectionPending
+    if (id === undefined || !await send({ type: 'REFLECT', tag, note })) return
+    if (cloud && apiKey && note && !tag) {
+      try {
+        const theme = await tagReflection(apiKey, note, AbortSignal.timeout(12_000))
+        if (theme) await chrome.runtime.sendMessage({ channel: key, action: { type: 'REFINE', id, theme } })
+      } catch {
+        // The reflection already has its local theme.
+      }
+    }
+  }
   const verify = (method: CheckMethod) => send({ type: 'VERIFIED', method })
   const pivotTask = tasks.find(item => item.id === pivot && !state?.queue.includes(item.id))
   return <main className="shell mx-auto w-full">
@@ -151,7 +169,11 @@ function App() {
         <img src="./igloo.png" width="32" height="32" alt="" />
         <div><strong>Penny</strong><p>A penny for your thoughts</p></div>
       </div>
-      {state && <div className="wallet" aria-label={`${state.balance} pennies`}><span aria-hidden="true">●</span> {state.balance} pennies</div>}
+      <div className="header-actions">
+        {state && <div className="wallet" aria-label={`${state.balance} pennies`}><span aria-hidden="true">●</span> {state.balance} pennies</div>}
+        {state && <button className="demo-toggle" aria-expanded={demoOpen} aria-controls="demo-tools"
+          onClick={() => setDemoOpen(!demoOpen)}>Demo</button>}
+      </div>
     </header>
 
     <section className="panel">
@@ -161,12 +183,12 @@ function App() {
         <div className="intro">
           <div><p className="eyebrow">Session setup {remaining > 0 && `· ${clock(remaining)}`}</p>
           <h1>Make time to focus.</h1>
-          <p>Choose a study interval and a few small ways to care for yourself. Start when you’re ready.</p></div>
+          <p>Choose a study interval and a few care tasks.</p></div>
           <Penguin />
         </div>
         <fieldset>
           <legend>Study interval</legend>
-          <div className="options">{durations.map(minutes =>
+          <div className="options duration-options">{durations.map(minutes =>
             <button key={minutes} disabled={busy} aria-pressed={state.minutes === minutes}
               onClick={act({ type: 'MINUTES', minutes })}>{minutes} min</button>)}</div>
         </fieldset>
@@ -188,7 +210,10 @@ function App() {
         {button('Start focusing', { type: 'START' }, 'primary', state.selected.length < 3)}
       </>}
 
-      {state?.phase === 'FOCUS' && <div className="center">
+      {reflecting && <ReflectionCard key={state.reflectionPending} busy={busy} cloudAvailable={Boolean(apiKey)}
+        onSkip={act({ type: 'SKIP_REFLECTION' })} onSave={(note, tag, cloud) => void saveReflection(note, tag, cloud)} />}
+
+      {state?.phase === 'FOCUS' && !reflecting && <div className="center">
         <Penguin />
         <p className="eyebrow">Focus interval</p><h1>One thing at a time.</h1>
         <p className="timer" aria-label="Focus time remaining">{clock(remaining)}</p>
@@ -205,7 +230,7 @@ function App() {
         {state.deadline !== null ? <>
           <p className="timer" aria-label="Thaw time remaining">{clock(remaining)}</p>
           <p>Finish before the ice thaws to earn {state.power ? '2 pennies' : 'a penny'}.</p>
-          <div className="options justify-center">
+          <div className="options justify-center care-actions">
             <button className="primary" disabled={busy} onClick={() => setCheck({ step: state.step, demo: false })}>
               Complete Care Task
             </button>
@@ -249,66 +274,78 @@ function App() {
       </div>}
 
       {state?.phase === 'RECAP' && <div className="center">
-        <Penguin />
+        <div className="recap-igloo"><span className="recap-igloo-icon" aria-hidden="true" data-stash={state.balance === 0 ? 'empty' : state.balance < 100 ? 'small' : state.balance > 100 ? 'large' : 'full'}>
+          <img src="./igloo.png" alt="" width="48" height="48" /><i />
+        </span><strong>{state.balance} pennies in your stash</strong></div>
         <p className="eyebrow">Session recap</p><h1>That’s a wrap.</h1>
         <dl className="stats">
-          <div><dt>Tasks done</dt><dd>{state.completed}</dd></div>
-          <div><dt>Pennies earned</dt><dd>{state.earned}</dd></div>
-          <div><dt>Pennies lost</dt><dd>{state.lost}</dd></div>
-          <div><dt>Pennies spent</dt><dd>{state.spent}</dd></div>
+          <div><dt>Focus blocks completed</dt><dd>{state.focusBlocks ?? 0}</dd></div>
+          <div><dt>Care tasks verified</dt><dd>{state.completed}</dd></div>
+          <div><dt>Net pennies earned</dt><dd>{net > 0 ? `+${net}` : net}</dd></div>
         </dl>
+        <div className="thaw-summary">
+          <strong>Thaw choices</strong>
+          {thawChoices && Object.values(thawChoices).some(Boolean) ? <ul>
+            {Boolean(thawChoices.lose) && <li>Let go · {thawChoices.lose}</li>}
+            {Boolean(thawChoices.redo) && <li>Redid · {thawChoices.redo}</li>}
+            {Boolean(thawChoices.pivot) && <li>Pivoted · {thawChoices.pivot}</li>}
+          </ul> : <p>None this session</p>}
+        </div>
         <RecapNote state={state} apiKey={apiKey} />
-        {button('Set up another session', { type: 'NEW' }, 'primary')}
+        {button('Start New Session', { type: 'NEW' }, 'primary')}
       </div>}
 
       {state && state.phase !== 'IDLE' && state.phase !== 'RECAP' && <div className="session-tools">
         {state.phase === 'CARE_LOCK' && button('Override · 5 pennies', { type: 'OVERRIDE' }, '', state.balance < 5)}
         {state.power && <span className="armed">2× reward ready</span>}
-        {!state.power && state.phase !== 'REWARD_SLIDE' &&
+        {!state.power && !reflecting && state.phase !== 'REWARD_SLIDE' &&
           button('2× Power-Up · 5 pennies', { type: 'POWER' }, '', state.balance < 5)}
         {button('End session', { type: 'END' }, 'quiet')}
       </div>}
     </section>
 
-    {state && <details className="domain-settings">
-      <summary>Distracting domains</summary>
-      <form onSubmit={async event => {
-        event.preventDefault()
-        if (domainDraft !== null && await send(undefined, domainDraft)) setDomainDraft(null)
-      }}>
-        <label htmlFor="domains">One domain per line. Subdomains are included.</label>
-        <textarea id="domains" rows={4} value={domainDraft ?? domains.join('\n')}
-          onChange={event => setDomainDraft(event.target.value)} />
-        <button disabled={busy || domainDraft === null}>Save domains</button>
-      </form>
-    </details>}
-
-    {state && <details className="domain-settings">
-      <summary>Gemini settings</summary>
-      <form onSubmit={event => { event.preventDefault(); if (keyDraft.trim()) void saveKey(keyDraft.trim()) }}>
-        <label htmlFor="gemini-key">Gemini API key for local testing</label>
-        <input id="gemini-key" type="password" autoComplete="off" value={keyDraft} onChange={event => setKeyDraft(event.target.value)} placeholder={apiKey ? 'Key saved' : 'Optional'} />
-        <p>Penny checks the camera locally first. You choose when to send a frame or recap totals to Gemini.</p>
-        <div className="options">
-          <button disabled={!keyDraft.trim()}>Save key</button>
-          {apiKey && <button type="button" onClick={() => void saveKey('')}>Remove key</button>}
-        </div>
-        {keyStatus && <p role="status">{keyStatus}</p>}
-      </form>
-    </details>}
+    {state && <div className="settings">
+      <details className="domain-settings">
+        <summary>Distracting domains</summary>
+        <form onSubmit={async event => {
+          event.preventDefault()
+          if (domainDraft !== null && await send(undefined, domainDraft)) setDomainDraft(null)
+        }}>
+          <label htmlFor="domains">One domain per line. Subdomains are included.</label>
+          <textarea id="domains" rows={4} value={domainDraft ?? domains.join('\n')}
+            onChange={event => setDomainDraft(event.target.value)} />
+          <button disabled={busy || domainDraft === null}>Save domains</button>
+        </form>
+      </details>
+      <details className="domain-settings">
+        <summary>Gemini settings</summary>
+        <form onSubmit={event => { event.preventDefault(); if (keyDraft.trim()) void saveKey(keyDraft.trim()) }}>
+          <label htmlFor="gemini-key">Gemini API key for local testing</label>
+          <input id="gemini-key" type="password" autoComplete="off" value={keyDraft} onChange={event => setKeyDraft(event.target.value)} placeholder={apiKey ? 'Key saved' : 'Optional'} />
+          <p>Penny checks the camera locally first. You choose when to send a frame or recap totals to Gemini.</p>
+          <div className="options">
+            <button disabled={!keyDraft.trim()}>Save key</button>
+            {apiKey && <button type="button" onClick={() => void saveKey('')}>Remove key</button>}
+          </div>
+          {keyStatus && <p role="status">{keyStatus}</p>}
+        </form>
+      </details>
+    </div>}
 
     {canVerify && task && check?.step === state.step &&
       <Verification key={state.step} task={task.name} time={clock(remaining)} lightingDemo={check.demo}
         apiKey={apiKey} onClose={() => setCheck(undefined)} onPass={verify} />}
 
-    {state && <footer className="demo flex flex-wrap items-center gap-2">
-      <strong>Demo Mode</strong>
-      {button('Fast-forward timer', { type: 'SKIP' }, '', state.deadline === null)}
+    {state && <footer id="demo-tools" className="demo" hidden={!demoOpen}>
+      <strong>Demo controls</strong>
+      {button('Fast-Forward Timer', { type: 'SKIP' }, '', state.deadline === null)}
       {button('Simulate blocked site', { type: 'BLOCKED' }, '', state.phase !== 'FOCUS')}
       {button('Finish buffer now', { type: 'SKIP_BUFFER' }, '', state.phase !== 'BUFFER_5M')}
-      {button('Brain Fog / Stuck', { type: 'FOG' }, '', state.phase !== 'FOCUS' || !state.brainFog)}
+      {button('Trigger Brain Fog', { type: 'DEMO_FOG' }, '', state.phase !== 'FOCUS')}
+      {button('Simulate Thaw Expiry', { type: 'THAW_NOW' }, '', !canVerify)}
       {button('Verify Pass (Local)', { type: 'VERIFIED', method: 'local' }, '', !canVerify)}
-      {button('Verify Pass (Gemini)', { type: 'VERIFIED', method: 'gemini' }, '', !canVerify)}
+      {button('Pass Verification (Gemini)', { type: 'VERIFIED', method: 'gemini' }, '', !canVerify)}
+      {button('Reset to 100 Pennies', { type: 'RESET_BALANCE' })}
       <button disabled={busy || !canVerify} onClick={() => setCheck({ step: state.step, demo: true })}>
         Low Confidence / Lighting Fallback
       </button>

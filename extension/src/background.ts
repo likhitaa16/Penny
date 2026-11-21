@@ -1,5 +1,5 @@
 import { defaultDomains, domainKey, matchesDomain, parseDomains, pausePath, rulesFor } from './blocker'
-import { advance, initial, reduce, type Action, type Session } from './session'
+import { advance, initial, reduce, type Action, type Session, type WidgetState } from './session'
 
 const key = 'pennySession'
 const workspace = chrome.runtime.getURL('index.html')
@@ -9,6 +9,10 @@ let pending: Promise<unknown> = Promise.resolve()
 const storageReady = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
 void storageReady.catch(console.error)
 let rulesSignature: string | undefined
+
+function widgetState({ phase, deadline, minutes, balance, brainFog, step }: Session): WidgetState {
+  return { phase, deadline, minutes, balance, brainFog, step }
+}
 
 async function openWorkspace() {
   const [existing] = (await chrome.tabs.query({ currentWindow: true })).filter(tab => tab.url === workspace)
@@ -55,7 +59,7 @@ function update({ action, view, domainInput }: Request = {}) {
     if (next !== saved) {
       void chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }).then(tabs => Promise.all(
         tabs.map(tab => tab.id === undefined ? undefined :
-          chrome.tabs.sendMessage(tab.id, { channel: key, state: next }).catch(() => {})),
+          chrome.tabs.sendMessage(tab.id, { channel: key, state: widgetState(next) }).catch(() => {})),
       )).catch(console.error)
     }
 
@@ -88,7 +92,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (fromWidget && result.enteredCare && message.action?.type === 'FOG') {
       await openWorkspace().catch(console.error)
     }
-    reply(result)
+    reply(fromWidget ? { state: widgetState(result.state) } : result)
   }, error => reply({ error: error instanceof Error ? error.message : 'Penny could not save your session.' }))
   return true
 })

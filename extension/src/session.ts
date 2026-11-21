@@ -1,3 +1,5 @@
+import { localTheme, noteLimit, reflectionTags, type Reflection, type ReflectionTag } from './reflection'
+
 export const tasks = [
   { id: 'water', name: 'Drink water', icon: '💧' },
   { id: 'stretch', name: 'Stretch', icon: '🙆' },
@@ -32,12 +34,21 @@ export interface Session {
   lost: number
   spent: number
   reward: number
+  focusRemaining?: number
+  focusBlocks?: number
+  reflectionPending?: number
+  reflections?: Reflection[]
+  thawChoices?: Partial<Record<'lose' | 'redo' | 'pivot', number>>
 }
+
+export type WidgetState = Pick<Session, 'phase' | 'deadline' | 'minutes' | 'balance' | 'brainFog' | 'step'>
 
 export type CheckMethod = 'local' | 'gemini' | 'quick'
 export type Action =
+  | { type: 'REFLECT'; tag?: ReflectionTag; note: string }
+  | { type: 'REFINE'; id: number; theme: ReflectionTag }
   | { type: 'VERIFIED'; method: CheckMethod }
-  | { type: 'SETUP' | 'START' | 'FOG' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'POWER' | 'END' | 'NEW' | 'SKIP' | 'BLOCKED' | 'FINISH_BUFFER' | 'SKIP_BUFFER' }
+  | { type: 'SETUP' | 'START' | 'FOG' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'POWER' | 'END' | 'NEW' | 'SKIP' | 'BLOCKED' | 'FINISH_BUFFER' | 'SKIP_BUFFER' | 'SKIP_REFLECTION' | 'DEMO_FOG' | 'THAW_NOW' | 'RESET_BALANCE' }
   | { type: 'MINUTES'; minutes: number }
   | { type: 'BRAIN_FOG'; enabled: boolean }
   | { type: 'TASK' | 'PIVOT'; task: Task }
@@ -53,11 +64,23 @@ function enter(state: Session, phase: Phase, deadline: number | null): Session {
 }
 
 function focus(state: Session, now: number) {
-  return enter(state, 'FOCUS', now + state.minutes * 60_000)
+  return enter(state, 'FOCUS', now + (state.focusRemaining ?? state.minutes * 60_000))
 }
 
 function care(state: Session, now: number) {
-  return enter({ ...state, finishUsed: false, queue: [...state.selected] }, 'CARE_LOCK', now + thawMs)
+  return enter({
+    ...state, finishUsed: false, reflectionPending: undefined,
+    focusRemaining: Math.max(0, (state.deadline ?? now) - now),
+    queue: state.queue.length ? state.queue : [...state.selected],
+  }, 'CARE_LOCK', now + thawMs)
+}
+
+function recap(state: Session) {
+  return enter({ ...state, queue: [], reflectionPending: undefined, power: false }, 'RECAP', null)
+}
+
+function recordThaw(state: Session, choice: 'lose' | 'redo' | 'pivot') {
+  return { ...state, thawChoices: { ...state.thawChoices, [choice]: (state.thawChoices?.[choice] ?? 0) + 1 } }
 }
 
 function buffer(state: Session, now: number) {
@@ -80,12 +103,10 @@ export function advance(state: Session, now: number): Session {
       case 'RECAP':
         return enter(state.phase === 'CARE_LOCK' ? { ...state, finishUsed: true } : state, state.phase, null)
       case 'FOCUS':
-        state = care(state, at)
+        return recap({ ...state, focusBlocks: (state.focusBlocks ?? 0) + 1 })
         break
       case 'REWARD_SLIDE':
-        state = state.queue.length === 1
-          ? focus({ ...state, queue: [] }, at)
-          : nextTask(state, at)
+        state = focus({ ...state, queue: state.queue.slice(1), reflectionPending: state.step + 1 }, at)
         break
       case 'BUFFER_5M':
         state = state.queue.length
@@ -99,7 +120,7 @@ export function advance(state: Session, now: number): Session {
 
 export function canFinish(state: Session) {
   return state.phase === 'CARE_LOCK' && state.deadline !== null &&
-    !state.finishUsed && state.queue.length === state.selected.length
+    !state.finishUsed
 }
 
 export function reduce(saved: Session, action: Action, now: number): Session {
@@ -129,6 +150,7 @@ export function reduce(saved: Session, action: Action, now: number): Session {
       return canFinish(state) ? enter({ ...state, finishUsed: true }, 'BUFFER_5M', now + bufferMs) : state
     case 'SKIP_BUFFER':
       return state.phase === 'BUFFER_5M' ? advance({ ...state, deadline: now }, now) : state
+    case 'DEMO_FOG':
     case 'BLOCKED':
       return state.phase === 'FOCUS' ? care(state, now) : state
     case 'VERIFIED': {
@@ -140,18 +162,38 @@ export function reduce(saved: Session, action: Action, now: number): Session {
         earned: state.earned + reward, completed: state.completed + 1,
       }, 'REWARD_SLIDE', now + rewardMs)
     }
+    case 'SKIP_REFLECTION':
+      return state.phase === 'FOCUS' && state.reflectionPending !== undefined
+        ? { ...state, reflectionPending: undefined } : state
+    case 'REFLECT': {
+      if (state.phase !== 'FOCUS' || state.reflectionPending === undefined || typeof action.note !== 'string') return state
+      const note = action.note.trim().slice(0, noteLimit)
+      const tag = action.tag && reflectionTags.includes(action.tag) ? action.tag : undefined
+      if (!note && !tag) return state
+      const reflection = { id: state.reflectionPending, tag, note, theme: tag ?? localTheme(note) }
+      return { ...state, reflectionPending: undefined, reflections: [...(state.reflections ?? []), reflection] }
+    }
+    case 'REFINE':
+      return reflectionTags.includes(action.theme) && state.reflections?.some(item => item.id === action.id)
+        ? { ...state, reflections: state.reflections.map(item => item.id === action.id ? { ...item, theme: action.theme } : item) }
+        : state
+    case 'THAW_NOW':
+      return state.phase === 'CARE_LOCK' && state.deadline !== null
+        ? advance({ ...state, deadline: now }, now) : state
+    case 'RESET_BALANCE':
+      return { ...state, balance: 100 }
     case 'LOSE': {
       if (state.phase !== 'CARE_LOCK' || state.deadline !== null) return state
       const loss = Math.min(1, state.balance)
-      return nextTask({ ...state, balance: state.balance - loss, lost: state.lost + loss }, now)
+      return nextTask({ ...recordThaw(state, 'lose'), balance: state.balance - loss, lost: state.lost + loss }, now)
     }
     case 'REDO':
       return state.phase === 'CARE_LOCK' && state.deadline === null
-        ? enter(state, 'CARE_LOCK', now + thawMs) : state
+        ? enter(recordThaw(state, 'redo'), 'CARE_LOCK', now + thawMs) : state
     case 'PIVOT':
       return state.phase === 'CARE_LOCK' && state.deadline === null &&
         tasks.some(task => task.id === action.task) && !state.queue.includes(action.task)
-        ? enter({ ...state, queue: [action.task, ...state.queue.slice(1)] }, 'CARE_LOCK', now + thawMs) : state
+        ? enter({ ...recordThaw(state, 'pivot'), queue: [action.task, ...state.queue.slice(1)] }, 'CARE_LOCK', now + thawMs) : state
     case 'OVERRIDE':
       return state.phase === 'CARE_LOCK' && state.balance >= 5
         ? buffer({ ...state, balance: state.balance - 5, spent: state.spent + 5 }, now) : state
@@ -160,7 +202,7 @@ export function reduce(saved: Session, action: Action, now: number): Session {
         ? { ...state, power: true, balance: state.balance - 5, spent: state.spent + 5 } : state
     case 'END':
       return state.phase !== 'IDLE' && state.phase !== 'RECAP'
-        ? enter({ ...state, queue: [] }, 'RECAP', null) : state
+        ? recap(state) : state
     case 'NEW':
       return state.phase === 'RECAP' ? {
         ...initial, step: state.step + 1, balance: state.balance, minutes: state.minutes,

@@ -1,4 +1,4 @@
-import type { Session } from './session'
+import type { WidgetState } from './session'
 
 (() => {
   const scope = globalThis as typeof globalThis & { pennyWidgetLoaded?: boolean }
@@ -6,7 +6,7 @@ import type { Session } from './session'
   scope.pennyWidgetLoaded = true
 
   const key = 'pennySession'
-  let state: Session | undefined
+  let state: WidgetState | undefined
   let tick: number | undefined
   let minimized = false
   let x: number | undefined
@@ -121,7 +121,7 @@ import type { Session } from './session'
     place(rect.left + delta[0], rect.top + delta[1])
   }
   addEventListener('resize', () => { if (host.isConnected && x !== undefined && y !== undefined) place(x, y) })
-  function sync(next?: Session) {
+  function sync(next?: WidgetState) {
     if (!next || (state && next.step < state.step)) return
     state = next
     refresh()
