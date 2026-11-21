@@ -6,6 +6,8 @@ const workspace = chrome.runtime.getURL('index.html')
 type View = Pick<Session, 'step' | 'deadline'>
 type Request = { action?: Action; view?: View; domainInput?: string }
 let pending: Promise<unknown> = Promise.resolve()
+const storageReady = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
+void storageReady.catch(console.error)
 let rulesSignature: string | undefined
 
 async function openWorkspace() {
@@ -29,6 +31,7 @@ async function injectWidget(tab: chrome.tabs.Tab) {
 
 function update({ action, view, domainInput }: Request = {}) {
   const operation = pending.then(async () => {
+    await storageReady
     const snapshot = await chrome.storage.local.get([key, domainKey])
     const saved = snapshot[key] as Session | undefined
     const domains = typeof domainInput === 'string'
@@ -49,6 +52,12 @@ function update({ action, view, domainInput }: Request = {}) {
     if (next !== saved) changes[key] = next
     if (typeof domainInput === 'string') changes[domainKey] = domains
     if (Object.keys(changes).length) await chrome.storage.local.set(changes)
+    if (next !== saved) {
+      void chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }).then(tabs => Promise.all(
+        tabs.map(tab => tab.id === undefined ? undefined :
+          chrome.tabs.sendMessage(tab.id, { channel: key, state: next }).catch(() => {})),
+      )).catch(console.error)
+    }
 
     const alarm = await chrome.alarms.get(key)
     if (next.deadline === null) {
@@ -92,7 +101,7 @@ chrome.runtime.onInstalled.addListener(() => { void update().catch(() => {}) })
 chrome.action.onClicked.addListener(() => { void openWorkspace().catch(console.error) })
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   void update().then(async ({ state, domains }) => {
-    if (state.phase !== 'FOCUS' && state.phase !== 'CARE_LOCK' && state.phase !== 'REWARD_SLIDE') return
+    if (state.phase !== 'FOCUS' && state.phase !== 'CARE_LOCK') return
     const tab = await chrome.tabs.get(tabId)
     if (await redirectOpenTab(tab, domains)) return
     if (state.phase === 'FOCUS') await injectWidget(tab)

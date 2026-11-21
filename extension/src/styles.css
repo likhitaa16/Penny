@@ -116,3 +116,32 @@ button:disabled { opacity: .55; cursor: default; }
 .domain-settings form { display: grid; gap: 8px; margin-top: 10px; justify-items: start; }
 .domain-settings textarea { width: 100%; box-sizing: border-box; border: 1px solid #cadde8; border-radius: 8px; padding: 8px; background: white; }
 .domain-settings textarea:focus-visible { outline: 3px solid #28738f; outline-offset: 2px; }
+.verification {
+  margin: auto;
+  width: min(440px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
+  overflow: auto;
+  padding: clamp(14px, 4vw, 24px);
+  border: 1px solid #cadde8;
+  border-radius: 20px;
+  background: #fcfeff;
+  color: #172d3e;
+  box-shadow: 0 20px 50px #152d4038;
+}
+.verification::backdrop { background: #16384c70; }
+.verification h2 { font-size: 1.45rem; font-weight: 800; margin: 3px 0 10px; }
+.verification video { display: block; width: 100%; max-height: 230px; background: #e1eef4; border-radius: 12px; margin-bottom: 10px; }
+.verification .options, .cloud-check, .cloud-check button { margin-top: 10px; }
+.check-primary { background: #17556f; border-color: #17556f; color: white; }
+.check-primary:hover:not(:disabled) { background: #12435a; }
+.recap-note { margin-top: 16px; }
+.recap-note button { margin-top: 8px; }
+.domain-settings input { width: 100%; border: 1px solid #cadde8; border-radius: 8px; padding: 8px; background: white; }
+.reward-scene { position: relative; }
+.reward-ice {
+  position: absolute; left: calc(50% - 122px); bottom: 12px; width: 30px; height: 30px;
+  border: 2px solid #86c8dc; border-radius: 8px; background: #d7f4fc;
+  transform-origin: bottom; animation: reward-thaw .85s ease-out forwards;
+}
+@keyframes reward-thaw { to { opacity: 0; transform: scaleY(.12); } }
+@media (prefers-reduced-motion: reduce) { .reward-ice { animation: none; opacity: 0; } }

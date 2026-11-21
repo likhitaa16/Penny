@@ -16,10 +16,18 @@ Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacke
 
 Choose a study interval and three to five care tasks, then start focusing. The 20-second setup timer is a planning window. You can start as soon as you’re ready and keep editing if the timer runs out.
 
-Use **Simulate blocked site** or **Brain Fog / Stuck** in Demo Mode to enter care immediately. **Finish buffer now** skips the buffer, and **Fast-forward timer** advances the current countdown. Care tasks use manual confirmation. Each task gets a 60-second thaw timer. An Override ends the current care pause and starts the buffer. A 2× Power-Up doubles the next completed task’s reward in the current session.
+Use **Simulate blocked site** or **Brain Fog / Stuck** in Demo Mode to enter care immediately. **Finish buffer now** skips the buffer, and **Fast-forward timer** advances the current countdown. Care tasks offer a local camera check and a no-camera Quick Check-In. Each task gets a 60-second thaw timer. An Override ends the current care pause and starts the buffer. A 2× Power-Up doubles the next completed task’s reward in the current session.
 
 Edit **Distracting domains** to choose which sites redirect to Care Pause. The default list includes YouTube, X, Reddit, TikTok, and Instagram. The rules apply to top-level navigation and include subdomains. Study pages stay open.
 
 Choose **5-Min Finish Buffer** at the start of a Care Pause to resume browsing briefly. The pending care tasks return at the end of five minutes, with a fresh ice timer. During focus, the floating Penny widget shows the balance and time until the next Care Pause. Drag it by the igloo or use the arrow keys while its move button is focused.
 
 Penny saves the wallet, domain list, setup preferences, and active session in Chrome’s local extension storage. The Gemini key in `.env.example` is reserved for a future server-side integration.
+
+## Care verification
+
+Select **Complete Care Task** to open the camera preview. **Capture Check** samples lighting and motion on the device. It is a lightweight check for the demo. **No Camera / Quick Check-In** is available throughout the check-in.
+
+For optional Gemini testing, enter a test API key under **Gemini settings**. The key stays in extension-local settings and is accessible only to trusted extension contexts. After an inconclusive check, **Send one frame to Gemini** shares one transient frame and the task label. Penny never saves frames. The recap has an offline summary and can optionally send only aggregate session counts to Gemini. A shared deployment should use a server-side proxy with a server-owned key.
+
+The three verification buttons in Demo Mode exercise the local pass, Gemini pass, and lighting fallback without using the camera or calling Gemini. The reward animation suspends blocking briefly. Further pending tasks resume Care Lock. Completing the final pending task resumes Focus, and ending the session opens Recap.

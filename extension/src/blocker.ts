@@ -21,7 +21,7 @@ export function matchesDomain(url: string, domains: string[]) {
 }
 
 export function rulesFor(phase: Phase, domains: string[]): chrome.declarativeNetRequest.Rule[] {
-  if (phase !== 'FOCUS' && phase !== 'CARE_LOCK' && phase !== 'REWARD_SLIDE') return []
+  if (phase !== 'FOCUS' && phase !== 'CARE_LOCK') return []
   if (!domains.length) return []
   return [{
     id: 1,

@@ -34,8 +34,10 @@ export interface Session {
   reward: number
 }
 
+export type CheckMethod = 'local' | 'gemini' | 'quick'
 export type Action =
-  | { type: 'SETUP' | 'START' | 'FOG' | 'COMPLETE' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'POWER' | 'END' | 'NEW' | 'SKIP' | 'BLOCKED' | 'FINISH_BUFFER' | 'SKIP_BUFFER' }
+  | { type: 'VERIFIED'; method: CheckMethod }
+  | { type: 'SETUP' | 'START' | 'FOG' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'POWER' | 'END' | 'NEW' | 'SKIP' | 'BLOCKED' | 'FINISH_BUFFER' | 'SKIP_BUFFER' }
   | { type: 'MINUTES'; minutes: number }
   | { type: 'BRAIN_FOG'; enabled: boolean }
   | { type: 'TASK' | 'PIVOT'; task: Task }
@@ -81,7 +83,9 @@ export function advance(state: Session, now: number): Session {
         state = care(state, at)
         break
       case 'REWARD_SLIDE':
-        state = nextTask(state, at)
+        state = state.queue.length === 1
+          ? focus({ ...state, queue: [] }, at)
+          : nextTask(state, at)
         break
       case 'BUFFER_5M':
         state = state.queue.length
@@ -127,8 +131,9 @@ export function reduce(saved: Session, action: Action, now: number): Session {
       return state.phase === 'BUFFER_5M' ? advance({ ...state, deadline: now }, now) : state
     case 'BLOCKED':
       return state.phase === 'FOCUS' ? care(state, now) : state
-    case 'COMPLETE': {
-      if (state.phase !== 'CARE_LOCK' || state.deadline === null) return state
+    case 'VERIFIED': {
+      if (state.phase !== 'CARE_LOCK' || state.deadline === null ||
+          !['local', 'gemini', 'quick'].includes(action.method)) return state
       const reward = state.power ? 2 : 1
       return enter({
         ...state, reward, power: false, balance: state.balance + reward,

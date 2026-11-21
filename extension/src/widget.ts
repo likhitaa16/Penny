@@ -121,14 +121,14 @@ import type { Session } from './session'
     place(rect.left + delta[0], rect.top + delta[1])
   }
   addEventListener('resize', () => { if (host.isConnected && x !== undefined && y !== undefined) place(x, y) })
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes[key]) {
-      state = changes[key].newValue as Session | undefined
-      refresh()
-    }
-  })
-  void chrome.storage.local.get(key).then(snapshot => {
-    state = snapshot[key] as Session | undefined
+  function sync(next?: Session) {
+    if (!next || (state && next.step < state.step)) return
+    state = next
     refresh()
-  }).catch(() => {})
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender) => {
+    if (sender.id === chrome.runtime.id && message?.channel === key) sync(message.state)
+  })
+  void chrome.runtime.sendMessage({ channel: key }).then(reply => sync(reply?.state)).catch(() => {})
 })()

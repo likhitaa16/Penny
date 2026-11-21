@@ -1,7 +1,9 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { defaultDomains, domainKey } from './blocker'
-import { advance, canFinish, durations, tasks, thawMs, type Action, type Session } from './session'
+import { geminiKey, generateRecap, localRecap } from './gemini'
+import { Verification } from './Verification'
+import { advance, canFinish, durations, tasks, thawMs, type Action, type CheckMethod, type Session } from './session'
 import './styles.css'
 
 const key = 'pennySession'
@@ -78,16 +80,70 @@ function Penguin({ sliding = false }: { sliding?: boolean }) {
   </div>
 }
 
+function RecapNote({ state, apiKey }: { state: Session; apiKey: string }) {
+  const [text, setText] = useState('')
+  const [status, setStatus] = useState('')
+  const [busy, setBusy] = useState(false)
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [apiKey])
+
+  async function summarize() {
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true)
+    setStatus('')
+    try {
+      const recap = await generateRecap(apiKey, state, AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]))
+      if (!controller.signal.aborted) setText(recap)
+    } catch {
+      if (!controller.signal.aborted) setStatus('Gemini is unavailable. Your local recap is ready below.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <div className="recap-note">
+    {status && <p role="status">{status}</p>}
+    <p>{text || localRecap(state)}</p>
+    {apiKey && !text && <button disabled={busy} onClick={() => void summarize()}>
+      {busy ? 'Summarizing…' : 'Summarize with Gemini'}
+    </button>}
+  </div>
+}
+
 function App() {
   const { state, domains, now, busy, error, send } = useSession()
   const [domainDraft, setDomainDraft] = useState<string | null>(null)
   const [pivot, setPivot] = useState('')
+  const [check, setCheck] = useState<{ step: number; demo: boolean }>()
+  const [apiKey, setApiKey] = useState('')
+  const [keyDraft, setKeyDraft] = useState('')
+  const [keyStatus, setKeyStatus] = useState('')
+  useEffect(() => {
+    if (!state) return
+    void chrome.storage.local.get(geminiKey).then(saved => setApiKey(typeof saved[geminiKey] === 'string' ? saved[geminiKey] : '')).catch(() => {})
+  }, [Boolean(state)])
+
+  async function saveKey(value: string) {
+    try {
+      await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
+      if (value) await chrome.storage.local.set({ [geminiKey]: value })
+      else await chrome.storage.local.remove(geminiKey)
+      setApiKey(value)
+      setKeyDraft('')
+      setKeyStatus(value ? 'Gemini key saved locally.' : 'Gemini key removed.')
+    } catch {
+      setKeyStatus('The Gemini settings could not be saved.')
+    }
+  }
   const act = (action: Action) => () => void send(action)
   const button = (label: string, action: Action, style = '', disabled = false) =>
     <button type="button" className={style} disabled={busy || disabled} onClick={act(action)}>{label}</button>
 
   const remaining = state?.deadline == null ? 0 : Math.max(0, state.deadline - now)
   const task = tasks.find(item => item.id === state?.queue[0])
+  const canVerify = state?.phase === 'CARE_LOCK' && state.deadline !== null
+  const verify = (method: CheckMethod) => send({ type: 'VERIFIED', method })
   const pivotTask = tasks.find(item => item.id === pivot && !state?.queue.includes(item.id))
   return <main className="shell mx-auto w-full">
     <header className="brand flex items-center justify-between gap-4">
@@ -150,7 +206,9 @@ function App() {
           <p className="timer" aria-label="Thaw time remaining">{clock(remaining)}</p>
           <p>Finish before the ice thaws to earn {state.power ? '2 pennies' : 'a penny'}.</p>
           <div className="options justify-center">
-            {button('I did it', { type: 'COMPLETE' }, 'primary')}
+            <button className="primary" disabled={busy} onClick={() => setCheck({ step: state.step, demo: false })}>
+              Complete Care Task
+            </button>
             {canFinish(state) && button('5-Min Finish Buffer', { type: 'FINISH_BUFFER' }, 'finish')}
           </div>
         </> : <>
@@ -174,7 +232,10 @@ function App() {
 
       {state?.phase === 'REWARD_SLIDE' && <div className="center">
         <p className="eyebrow">Care task complete</p>
-        <Penguin sliding />
+        <div className="reward-scene">
+          <div className="reward-ice" aria-hidden="true" />
+          <Penguin sliding />
+        </div>
         <h1>+{state.reward} {state.reward === 1 ? 'penny' : 'pennies'}</h1>
         {button('Continue', { type: 'SKIP' }, 'primary')}
       </div>}
@@ -196,6 +257,7 @@ function App() {
           <div><dt>Pennies lost</dt><dd>{state.lost}</dd></div>
           <div><dt>Pennies spent</dt><dd>{state.spent}</dd></div>
         </dl>
+        <RecapNote state={state} apiKey={apiKey} />
         {button('Set up another session', { type: 'NEW' }, 'primary')}
       </div>}
 
@@ -221,12 +283,35 @@ function App() {
       </form>
     </details>}
 
+    {state && <details className="domain-settings">
+      <summary>Gemini settings</summary>
+      <form onSubmit={event => { event.preventDefault(); if (keyDraft.trim()) void saveKey(keyDraft.trim()) }}>
+        <label htmlFor="gemini-key">Gemini API key for local testing</label>
+        <input id="gemini-key" type="password" autoComplete="off" value={keyDraft} onChange={event => setKeyDraft(event.target.value)} placeholder={apiKey ? 'Key saved' : 'Optional'} />
+        <p>Penny checks the camera locally first. You choose when to send a frame or recap totals to Gemini.</p>
+        <div className="options">
+          <button disabled={!keyDraft.trim()}>Save key</button>
+          {apiKey && <button type="button" onClick={() => void saveKey('')}>Remove key</button>}
+        </div>
+        {keyStatus && <p role="status">{keyStatus}</p>}
+      </form>
+    </details>}
+
+    {canVerify && task && check?.step === state.step &&
+      <Verification key={state.step} task={task.name} time={clock(remaining)} lightingDemo={check.demo}
+        apiKey={apiKey} onClose={() => setCheck(undefined)} onPass={verify} />}
+
     {state && <footer className="demo flex flex-wrap items-center gap-2">
       <strong>Demo Mode</strong>
       {button('Fast-forward timer', { type: 'SKIP' }, '', state.deadline === null)}
       {button('Simulate blocked site', { type: 'BLOCKED' }, '', state.phase !== 'FOCUS')}
       {button('Finish buffer now', { type: 'SKIP_BUFFER' }, '', state.phase !== 'BUFFER_5M')}
       {button('Brain Fog / Stuck', { type: 'FOG' }, '', state.phase !== 'FOCUS' || !state.brainFog)}
+      {button('Verify Pass (Local)', { type: 'VERIFIED', method: 'local' }, '', !canVerify)}
+      {button('Verify Pass (Gemini)', { type: 'VERIFIED', method: 'gemini' }, '', !canVerify)}
+      <button disabled={busy || !canVerify} onClick={() => setCheck({ step: state.step, demo: true })}>
+        Low Confidence / Lighting Fallback
+      </button>
     </footer>}
   </main>
 }
