@@ -1,0 +1,155 @@
+export const tasks = [
+  { id: 'water', name: 'Drink water', icon: '💧' },
+  { id: 'stretch', name: 'Stretch', icon: '🙆' },
+  { id: 'outside', name: 'Step outside', icon: '🌲' },
+  { id: 'teeth', name: 'Brush teeth', icon: '🪥' },
+  { id: 'eyes', name: 'Rest your eyes', icon: '🌙' },
+  { id: 'walk', name: 'Take a short walk', icon: '👣' },
+] as const
+
+export type Task = typeof tasks[number]['id']
+export type Phase = 'IDLE' | 'FOCUS' | 'CARE_LOCK' | 'BUFFER_5M' | 'REWARD_SLIDE' | 'RECAP'
+export const durations = [15, 25, 45, 60] as const
+export const setupMs = 20_000
+export const thawMs = 60_000
+const bufferMs = 300_000
+const rewardMs = 3_000
+
+export interface Session {
+  phase: Phase
+  step: number
+  deadline: number | null
+  setupStarted: boolean
+  minutes: number
+  brainFog: boolean
+  selected: Task[]
+  queue: Task[]
+  balance: number
+  power: boolean
+  completed: number
+  earned: number
+  lost: number
+  spent: number
+  reward: number
+}
+
+export type Action =
+  | { type: 'SETUP' | 'START' | 'FOG' | 'COMPLETE' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'POWER' | 'END' | 'NEW' | 'SKIP' | 'DEMO_CARE' }
+  | { type: 'MINUTES'; minutes: number }
+  | { type: 'BRAIN_FOG'; enabled: boolean }
+  | { type: 'TASK' | 'PIVOT'; task: Task }
+
+export const initial: Session = {
+  phase: 'IDLE', step: 0, deadline: null, setupStarted: false, minutes: 25, brainFog: true,
+  selected: ['water', 'stretch', 'outside'], queue: [], balance: 100,
+  power: false, completed: 0, earned: 0, lost: 0, spent: 0, reward: 0,
+}
+
+function enter(state: Session, phase: Phase, deadline: number | null): Session {
+  return { ...state, phase, deadline, step: state.step + 1 }
+}
+
+function focus(state: Session, now: number) {
+  return enter(state, 'FOCUS', now + state.minutes * 60_000)
+}
+
+function care(state: Session, now: number) {
+  return enter({ ...state, queue: [...state.selected] }, 'CARE_LOCK', now + thawMs)
+}
+
+function buffer(state: Session, now: number) {
+  return enter({ ...state, queue: [] }, 'BUFFER_5M', now + bufferMs)
+}
+
+function nextTask(state: Session, now: number) {
+  const queue = state.queue.slice(1)
+  return queue.length
+    ? enter({ ...state, queue }, 'CARE_LOCK', now + thawMs)
+    : buffer(state, now)
+}
+
+export function advance(state: Session, now: number): Session {
+  while (state.deadline !== null && state.deadline <= now) {
+    const at = state.deadline
+    switch (state.phase) {
+      case 'IDLE':
+      case 'CARE_LOCK':
+      case 'RECAP':
+        return enter(state, state.phase, null)
+      case 'FOCUS':
+        state = care(state, at)
+        break
+      case 'REWARD_SLIDE':
+        state = nextTask(state, at)
+        break
+      case 'BUFFER_5M':
+        state = focus(state, at)
+        break
+    }
+  }
+  return state
+}
+
+export function reduce(saved: Session, action: Action, now: number): Session {
+  const state = advance(saved, now)
+  // A command from a timed-out view cannot act on the newly entered screen.
+  if (saved !== state && action.type !== 'END') return state
+  switch (action.type) {
+    case 'SETUP':
+      return state.phase === 'IDLE' && !state.setupStarted
+        ? { ...state, setupStarted: true, deadline: now + setupMs } : state
+    case 'MINUTES':
+      return state.phase === 'IDLE' && durations.some(value => value === action.minutes)
+        ? { ...state, minutes: action.minutes } : state
+    case 'BRAIN_FOG':
+      return state.phase === 'IDLE' ? { ...state, brainFog: action.enabled } : state
+    case 'TASK':
+      if (state.phase !== 'IDLE' || !tasks.some(task => task.id === action.task)) return state
+      return state.selected.includes(action.task)
+        ? { ...state, selected: state.selected.filter(task => task !== action.task) }
+        : state.selected.length < 5 ? { ...state, selected: [...state.selected, action.task] } : state
+    case 'START':
+      return state.phase === 'IDLE' && state.selected.length >= 3 && state.selected.length <= 5
+        ? focus(state, now) : state
+    case 'FOG':
+      return state.phase === 'FOCUS' && state.brainFog ? care(state, now) : state
+    case 'DEMO_CARE':
+      return state.phase === 'FOCUS' ? care(state, now) : state
+    case 'COMPLETE': {
+      if (state.phase !== 'CARE_LOCK' || state.deadline === null) return state
+      const reward = state.power ? 2 : 1
+      return enter({
+        ...state, reward, power: false, balance: state.balance + reward,
+        earned: state.earned + reward, completed: state.completed + 1,
+      }, 'REWARD_SLIDE', now + rewardMs)
+    }
+    case 'LOSE': {
+      if (state.phase !== 'CARE_LOCK' || state.deadline !== null) return state
+      const loss = Math.min(1, state.balance)
+      return nextTask({ ...state, balance: state.balance - loss, lost: state.lost + loss }, now)
+    }
+    case 'REDO':
+      return state.phase === 'CARE_LOCK' && state.deadline === null
+        ? enter(state, 'CARE_LOCK', now + thawMs) : state
+    case 'PIVOT':
+      return state.phase === 'CARE_LOCK' && state.deadline === null &&
+        tasks.some(task => task.id === action.task) && !state.queue.includes(action.task)
+        ? enter({ ...state, queue: [action.task, ...state.queue.slice(1)] }, 'CARE_LOCK', now + thawMs) : state
+    case 'OVERRIDE':
+      return state.phase === 'CARE_LOCK' && state.balance >= 5
+        ? buffer({ ...state, balance: state.balance - 5, spent: state.spent + 5 }, now) : state
+    case 'POWER':
+      return ['FOCUS', 'CARE_LOCK', 'BUFFER_5M'].includes(state.phase) && state.balance >= 5 && !state.power
+        ? { ...state, power: true, balance: state.balance - 5, spent: state.spent + 5 } : state
+    case 'END':
+      return state.phase !== 'IDLE' && state.phase !== 'RECAP'
+        ? enter({ ...state, queue: [] }, 'RECAP', null) : state
+    case 'NEW':
+      return state.phase === 'RECAP' ? {
+        ...initial, step: state.step + 1, balance: state.balance, minutes: state.minutes,
+        brainFog: state.brainFog, selected: state.selected, setupStarted: true, deadline: now + setupMs,
+      } : state
+    case 'SKIP':
+      return state.deadline === null ? state : advance({ ...state, deadline: now }, now)
+  }
+}

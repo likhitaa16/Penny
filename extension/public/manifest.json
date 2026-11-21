@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Penny",
+  "version": "0.1.0",
+  "description": "A penny for your thoughts. Study with gentle care pauses.",
+  "permissions": ["storage", "alarms"],
+  "action": {
+    "default_title": "Open Penny",
+    "default_icon": { "32": "igloo.png" }
+  },
+  "icons": { "32": "igloo.png" },
+  "background": { "service_worker": "background.js", "type": "module" }
+}
