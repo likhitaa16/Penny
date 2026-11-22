@@ -3,9 +3,9 @@
 ## Product Overview
 Penny ("A penny for your thoughts") is a privacy-first study focus & self-care check-in companion featuring Penny the penguin.
 - Open HTTP and HTTPS tabs pause behind a gentle Care Pause screen when a timer expires or when the user clicks "Brain Fog / Stuck". Penny’s extension pages stay accessible.
-- Users pick 3–5 physical care tasks before starting (e.g., drink water, brush teeth, stretch, step outside).
+- Users arrange at least one Session block and one care Task block before starting. Blocks run top to bottom.
 - Economy: Start with 100 pennies. Each uncompleted task holds 1 penny inside a melting ice cube countdown. Completing in time earns +1 penny (Penny jumps onto an iceberg and slides). Letting the ice thaw completely forces a choice: lose the penny, redo, or pivot. 5 pennies can be spent on an Override.
-- Status icon shows an igloo with a small cluster of pennies at the entrance.
+- Penny marks progress in the focus timeline. The reward scene shows the igloo penny collector.
 
 ## Tech Stack & Architecture
 - Frontend/Extension: React + TypeScript + Vite + Tailwind CSS (Chrome Manifest V3).

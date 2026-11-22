@@ -1,18 +1,19 @@
 import type { WidgetState } from './session'
 
 (() => {
-  const scope = globalThis as typeof globalThis & { pennyWidgetLoaded?: boolean }
-  if (scope.pennyWidgetLoaded) return
-  let iglooUrl: string
+  const version = 'horizontal-v2'
+  const scope = globalThis as typeof globalThis & { pennyWidget?: { version: string; dispose: () => void } }
+  if (scope.pennyWidget?.version === version) return
   let pennyUrl: string
   try {
     if (!globalThis.chrome?.runtime?.id) return
-    iglooUrl = chrome.runtime.getURL('igloo.png')
     pennyUrl = chrome.runtime.getURL('penny-48.png')
   } catch {
     return
   }
-  scope.pennyWidgetLoaded = true
+  scope.pennyWidget?.dispose()
+  document.querySelectorAll('[data-penny-widget], [data-penny-care-pause]').forEach(node => node.remove())
+  scope.pennyWidget = { version, dispose }
 
   const lifetime = new AbortController()
   const removeListeners: (() => void)[] = []
@@ -26,7 +27,7 @@ import type { WidgetState } from './session'
   let x: number | undefined
   let y: number | undefined
   const host = document.createElement('div')
-  host.dataset.pennyWidget = ''
+  host.dataset.pennyWidget = version
   host.popover = 'manual'
   host.style.cssText = 'all:initial!important;position:fixed!important;inset:auto 18px 18px auto!important;' +
     'z-index:2147483647!important;display:block!important;width:max-content!important;max-width:calc(100vw - 24px)!important;' +
@@ -40,8 +41,20 @@ import type { WidgetState } from './session'
     button:focus-visible { outline:2px solid #28738f;outline-offset:2px; }
     .grip { cursor:grab;touch-action:none;display:flex;align-items:center;gap:3px; }
     .grip[aria-pressed=true] { cursor:grabbing; }
-    .ice { width:13px;height:13px;border:1px solid #6baabd;border-radius:4px;overflow:hidden;background:#fff;position:relative; }
-    .ice i { background:#9dd9ea;position:absolute;inset:auto 0 0; }
+    .sprite { aspect-ratio:1;object-fit:contain;image-rendering:pixelated; }
+    .phase { font-variant-numeric:tabular-nums; font-weight:750; }
+    .pill:has(.track-viewport:not([hidden])) { width:min(340px,calc(100vw - 44px));box-sizing:border-box;border-radius:12px; }
+    .track-viewport { flex:0 0 100%;overflow:auto;scrollbar-width:thin; }
+    .track { --cell:66px; position:relative;display:flex;width:max-content;margin:0;padding:0;list-style:none; }
+    .track::before { content:'';position:absolute;inset:11px calc(var(--cell) / 2) auto;height:2px;background:#b7d2df; }
+    .track li:not(.traveler) { flex:0 0 var(--cell);min-width:0;text-align:center; }
+    .node { display:block;position:relative;margin:8px auto 4px;width:7px;height:7px;border:1px solid #648496;border-radius:50%;background:#e3eef3; }
+    [data-kind=task] .node { border-color:#985578;border-radius:2px;background:#f6b8d6;transform:rotate(45deg); }
+    [data-status=completed] .node { border-color:#39757b;background:#6ba4a4; }
+    .track-label { display:block;padding:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px; }
+    [data-status=active] .track-label { border-radius:5px;background:#d8eef4; }
+    .traveler { position:absolute;top:1px;left:calc((var(--position) + .5) * var(--cell));transform:translateX(-50%);transition:left 1s linear;pointer-events:none; }
+    @media (prefers-reduced-motion:reduce) { .traveler { transition:none; } }
     [hidden] { display:none !important; }
   `)
   shadow.adoptedStyleSheets = [style]
@@ -54,21 +67,64 @@ import type { WidgetState } from './session'
   grip.title = 'Drag Penny or use the arrow keys to move it'
   grip.setAttribute('aria-label', 'Move Penny widget')
   const icon = document.createElement('img')
-  icon.src = iglooUrl
-  icon.width = icon.height = 19
+  icon.className = 'sprite'
+  icon.src = pennyUrl
+  icon.width = icon.height = 20
   icon.alt = ''
-  const balance = document.createElement('span')
-  grip.append(icon, balance)
+  grip.append(icon)
   const phase = document.createElement('span')
-  const ice = document.createElement('span')
-  ice.className = 'ice'
-  ice.setAttribute('role', 'progressbar')
-  const fill = document.createElement('i')
-  ice.append(fill)
+  phase.className = 'phase'
   const fog = document.createElement('button')
   fog.textContent = 'Brain Fog / Stuck'
   const toggle = document.createElement('button')
-  pill.append(grip, phase, ice, fog, toggle)
+  const trackViewport = document.createElement('div')
+  trackViewport.className = 'track-viewport'
+  trackViewport.id = 'penny-widget-track'
+  trackViewport.tabIndex = 0
+  trackViewport.setAttribute('aria-label', 'Session blocks')
+  toggle.setAttribute('aria-controls', trackViewport.id)
+  const track = document.createElement('ol')
+  track.className = 'track'
+  const traveler = document.createElement('li')
+  traveler.className = 'traveler'
+  traveler.setAttribute('aria-hidden', 'true')
+  const marker = icon.cloneNode() as HTMLImageElement
+  traveler.append(marker)
+  trackViewport.append(track)
+  pill.append(grip, phase, fog, toggle, trackViewport)
+  let renderedPath: WidgetState['path']
+
+  function renderPath(path: NonNullable<WidgetState['path']>, fraction: number) {
+    const changed = renderedPath !== path
+    if (changed) {
+      renderedPath = path
+      track.replaceChildren(...path.blocks.map((block, index) => {
+        const row = document.createElement('li')
+        row.dataset.kind = block.kind
+        row.dataset.status = index < path.activeIndex ? 'completed' : index === path.activeIndex ? 'active' : 'upcoming'
+        if (index === path.activeIndex) row.setAttribute('aria-current', 'step')
+        row.setAttribute('aria-label', `${block.kind}: ${block.label}, ${row.dataset.status}`)
+        const node = document.createElement('span')
+        node.className = 'node'
+        const label = document.createElement('span')
+        label.className = 'track-label'
+        label.textContent = block.label
+        row.title = block.label
+        row.append(node, label)
+        return row
+      }), traveler)
+    }
+    track.style.setProperty('--position', String(Math.min(path.activeIndex + fraction, path.blocks.length - 1)))
+    if (!changed) return
+    const active = track.children[path.activeIndex]
+    const next = active?.nextElementSibling
+    if (!active) return
+    const view = trackViewport.getBoundingClientRect()
+    const row = active.getBoundingClientRect()
+    const edge = next === traveler ? row.right : next?.getBoundingClientRect().right ?? row.right
+    if (edge > view.right) trackViewport.scrollLeft += edge - view.right
+    else if (row.left < view.left) trackViewport.scrollLeft += row.left - view.left
+  }
   shadow.append(pill)
 
   function place(left: number, top: number) {
@@ -94,7 +150,7 @@ import type { WidgetState } from './session'
     .card { display:grid;justify-items:center;text-align:center;gap:10px;box-sizing:border-box;
       width:min(100%,440px);padding:clamp(16px,5vw,32px);background:#fcfeff;border:1px solid #d4e4ed;
       border-radius:24px;box-shadow:0 16px 50px #26445b19; }
-    img { width:48px;height:48px;image-rendering:pixelated; }
+    img { width:48px;height:48px;aspect-ratio:1;object-fit:contain;image-rendering:pixelated; }
     h1,p { margin:0; }
     h1 { font-size:clamp(24px,7vw,36px);line-height:1.1; }
     .eyebrow { color:#27637a;font-size:14px;font-weight:750; }
@@ -117,15 +173,13 @@ import type { WidgetState } from './session'
   const taskTitle = document.createElement('h1')
   const careTime = document.createElement('p')
   careTime.className = 'timer'
-  const explanation = document.createElement('p')
-  explanation.textContent = 'Take a moment for yourself. Your page will be here when you’re ready.'
   const openCare = document.createElement('button')
   openCare.type = 'button'
   openCare.textContent = 'Open Penny'
   openCare.onclick = () => {
     void send({ openCare: true })
   }
-  card.append(careIcon, heading, taskTitle, careTime, explanation, openCare)
+  card.append(careIcon, heading, taskTitle, careTime, openCare)
   screen.append(card)
   overlayRoot.append(screen)
   overlay.addEventListener('cancel', event => event.preventDefault())
@@ -138,6 +192,7 @@ import type { WidgetState } from './session'
   function dispose() {
     if (lifetime.signal.aborted) return
     lifetime.abort()
+    if (scope.pennyWidget?.dispose === dispose) delete scope.pennyWidget
     window.clearInterval(tick)
     window.clearTimeout(timer)
     for (const remove of removeListeners) {
@@ -232,20 +287,17 @@ import type { WidgetState } from './session'
       ? Math.max(0, state.focusEndsAt - Date.now()) : remaining
     const status = {
       IDLE: ['Idle preview', 'Demo preview', 0],
-      FOCUS: ['Focus', 'Focus time remaining', state.minutes * 60_000],
+      FOCUS: ['Focus', 'Focus time remaining', state.path?.durationMs ?? state.minutes * 60_000],
       BUFFER_5M: state.checkpointRest ? (['Care break', 'Time until focus resumes', 3_000] as const) : (['5 more mins', 'Time remaining before Care Pause', 300_000] as const),
     } as const
     const [label, timerLabel, duration] = status[state.phase as keyof typeof status]
-    const progress = duration ? Math.min(100, Math.ceil(displayRemaining / duration * 100)) : 0
-    phase.textContent = duration && state.phaseEndsAt !== null ? `${label} · ${formatTime(displayRemaining)}` : label
-    ice.setAttribute('aria-label', timerLabel)
-    ice.setAttribute('aria-valuenow', String(progress))
-    ice.title = timerLabel
-    fill.style.height = `${progress}%`
-    balance.textContent = String(state.balance)
-    grip.setAttribute('aria-label', `Move Penny widget, ${state.balance} pennies`)
-    phase.hidden = minimized
-    ice.hidden = minimized || !duration
+    phase.textContent = duration && state.phaseEndsAt !== null
+      ? minimized ? formatTime(displayRemaining) : `${label} · ${formatTime(displayRemaining)}`
+      : label
+    phase.setAttribute('aria-label', duration ? `${timerLabel}: ${formatTime(displayRemaining)}` : label)
+    const path = state.phase === 'FOCUS' ? state.path : undefined
+    trackViewport.hidden = minimized || !path
+    if (path && !minimized) renderPath(path, Math.min(1, Math.max(0, 1 - remaining / path.durationMs)))
     fog.hidden = minimized || state.phase !== 'FOCUS' || !state.brainFog
     toggle.textContent = minimized ? '+' : '−'
     toggle.setAttribute('aria-label', minimized ? 'Expand Penny' : 'Minimize Penny')
@@ -253,7 +305,11 @@ import type { WidgetState } from './session'
     if (x !== undefined && y !== undefined) place(x, y)
   }
 
-  toggle.onclick = () => { minimized = !minimized; refresh() }
+  toggle.onclick = () => {
+    minimized = !minimized
+    if (!minimized) renderedPath = undefined
+    refresh()
+  }
   fog.onclick = async () => {
     if (!state) return
     fog.disabled = true

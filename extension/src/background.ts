@@ -1,4 +1,4 @@
-import { advance, initial, reduce, careTasks, type Action, type Session, type WidgetState } from './session'
+import { advance, initial, reduce, careTasks, scheduledCare, focusPath, blockDuration, type Action, type Session, type WidgetState } from './session'
 
 const key = 'pennySession'
 const workspace = chrome.runtime.getURL('index.html')
@@ -33,8 +33,17 @@ async function armTimer(phaseEndsAt: number | null) {
   }
 }
 
-function widgetState({ phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes, balance, brainFog, step, previewWidget, queue, customTasks }: Session): WidgetState {
-  return { phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes, balance, brainFog, step, previewWidget, task: careTasks({ customTasks }).find(task => task.id === queue[0])?.name }
+function widgetState(state: Session): WidgetState {
+  const { phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes, brainFog, step, previewWidget, queue } = state
+  const tasks = new Map(careTasks(state).map(task => [task.id, task.name]))
+  const focus = focusPath(state)
+  const path = focus ? { ...focus, blocks: focus.blocks.map(item => {
+    if (item.kind === 'task') return { kind: item.kind, label: tasks.get(item.task) ?? 'Care task' }
+    const { value, unit } = blockDuration(item)
+    return { kind: item.kind, label: `${value} ${unit}` }
+  }) } : undefined
+  return { phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes,
+    brainFog, step, previewWidget, task: tasks.get(queue[0]), path }
 }
 
 function showsWidget(state?: Session) {
@@ -44,20 +53,22 @@ function showsWidget(state?: Session) {
 
 const webTabs = { url: ['http://*/*', 'https://*/*'] }
 
-function refreshWidgets(state: Session, inject: boolean) {
-  return chrome.tabs.query(webTabs).then(tabs => Promise.all(tabs.map(async tab => {
-    if (tab.id === undefined) return
-    if (inject) await injectWidget(tab)
-    const message = { channel: key, state: widgetState(state) }
-    try {
-      await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 })
-    } catch {
-      if (!inject && showsWidget(state)) {
-        await injectWidget(tab)
-        await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 }).catch(() => {})
-      }
+async function refreshWidget(tab: chrome.tabs.Tab, state: Session, inject: boolean) {
+  if (tab.id === undefined || !/^https?:/.test(tab.url ?? '')) return
+  if (inject) await injectWidget(tab)
+  const message = { channel: key, state: widgetState(state) }
+  try {
+    await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 })
+  } catch {
+    if (!inject && showsWidget(state)) {
+      await injectWidget(tab)
+      await chrome.tabs.sendMessage(tab.id, message, { frameId: 0 }).catch(() => {})
     }
-  })))
+  }
+}
+
+function refreshWidgets(state: Session, inject: boolean) {
+  return chrome.tabs.query(webTabs).then(tabs => Promise.all(tabs.map(tab => refreshWidget(tab, state, inject))))
 }
 
 async function openWorkspace() {
@@ -73,7 +84,7 @@ async function injectWidget(tab: chrome.tabs.Tab) {
   }
 }
 
-function update({ action, view }: Request = {}) {
+function update({ action, view }: Request = {}, restore = false) {
   const operation = pending.then(async () => {
     await storageReady
     const snapshot = await chrome.storage.local.get(key)
@@ -90,18 +101,29 @@ function update({ action, view }: Request = {}) {
       saved = { ...rest, phaseEndsAt: rest.phaseEndsAt === undefined ? deadline ?? null : rest.phaseEndsAt }
     }
     const now = Date.now()
+    if (action?.type === 'FULL_RESET') {
+      const reset = reduce(saved ?? initial, action, now)
+      await armTimer(null)
+      await Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()])
+      await Promise.all([
+        chrome.storage.local.set({ [key]: reset }),
+        chrome.storage.session.set({ [widgetKey]: widgetState(reset) }),
+      ])
+      void refreshWidgets(reset, false).catch(console.error)
+      return { state: reset, enteredCare: false }
+    }
     const current = advance(saved ?? initial, now)
     const matches = !view || (view.step === current.step && view.phaseEndsAt === current.phaseEndsAt)
     const next = action && matches ? reduce(current, action, now) : current
 
-    if (next !== stored) {
-      await chrome.storage.local.set({ [key]: next })
+    if (next !== stored) await chrome.storage.local.set({ [key]: next })
+    if (next !== stored || restore) {
       await chrome.storage.session.set({ [widgetKey]: widgetState(next) })
-      if (next.phase === 'CARE_LOCK' && next.checkpointResumeQueue && saved?.phase !== 'CARE_LOCK') {
+      if (next.phase === 'CARE_LOCK' && scheduledCare(next) && (saved?.phase !== 'CARE_LOCK' || saved.blockIndex !== next.blockIndex)) {
         void openWorkspace().catch(console.error)
       }
       if (showsWidget(next) || showsWidget(saved)) {
-        void refreshWidgets(next, showsWidget(next) && !showsWidget(saved)).catch(console.error)
+        void refreshWidgets(next, restore || (showsWidget(next) && !showsWidget(saved))).catch(console.error)
       }
     }
     await armTimer(next.phaseEndsAt)
@@ -130,10 +152,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === key) void update().catch(() => {})
 })
 function restoreWidgets() {
-  void update().then(async ({ state }) => {
-    await chrome.storage.session.set({ [widgetKey]: widgetState(state) })
-    if (showsWidget(state)) return refreshWidgets(state, true)
-  }).catch(console.error)
+  void update(undefined, true).catch(console.error)
 }
 chrome.runtime.onStartup.addListener(restoreWidgets)
 chrome.runtime.onInstalled.addListener(() => {
@@ -146,6 +165,6 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
   void update().then(async ({ state }) => {
     if (!showsWidget(state)) return
     const tab = await chrome.tabs.get(tabId)
-    await injectWidget(tab)
+    await refreshWidget(tab, state, true)
   }).catch(console.error)
 })

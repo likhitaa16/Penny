@@ -34,7 +34,7 @@ export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, 
   const offline = !apiKey
   const [cameraEnabled, setCameraEnabled] = useState(!waitForCamera)
   const showCamera = cameraEnabled && !lightingDemo && !offline
-  const [note, setNote] = useState(lightingDemo ? 'The lighting was hard to read. Try a quick check-in.' : waitForCamera ? 'Ready for your scheduled care task.' : 'Opening the camera…')
+  const [note, setNote] = useState(lightingDemo ? 'The lighting was hard to read. Try a quick check-in.' : waitForCamera ? 'Ready to check in.' : 'Opening the camera…')
 
   useEffect(() => {
     dialog.current?.showModal()
@@ -59,7 +59,7 @@ export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, 
           return
         }
         target.srcObject = stream
-        setNote('Show the task or clear evidence of it in the frame.')
+        setNote('Show the task in frame.')
       } catch {
         if (!closed) setNote('The camera is unavailable. You can still use Quick Check-In.')
       }
@@ -115,7 +115,7 @@ export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, 
     operation.current?.abort()
     operation.current = controller
     setBusy(true)
-    setNote('Checking one frame with Gemini…')
+    setNote('Checking photo…')
     let jpeg: string | undefined
     try {
       jpeg = captureFrame(video.current)
@@ -144,7 +144,7 @@ export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, 
   return <dialog className="verification" ref={dialog} aria-labelledby="verify-title"
     onCancel={event => { event.preventDefault(); onClose() }}>
     <div className="flex items-start justify-between gap-3">
-      <div><p className="eyebrow">Care task check-in · {time}</p><h2 id="verify-title">{task.name}</h2></div>
+      <div><p className="eyebrow">Check-in · {time}</p><h2 id="verify-title">{task.name}</h2></div>
       <button type="button" aria-label="Close check-in" onClick={onClose}>Close</button>
     </div>
     {showCamera && task.id === 'eyes' && !preview &&

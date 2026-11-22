@@ -20,7 +20,81 @@ export type Phase = 'IDLE' | 'FOCUS' | 'CARE_LOCK' | 'BUFFER_5M' | 'REWARD_SLIDE
 export const durations = [60, 120, 180] as const
 export const maxSessionMinutes = 480
 const minuteMs = 60_000
-export interface Checkpoint { minute: number; task: Task }
+interface Checkpoint { minute: number; task: Task }
+export type DurationUnit = 'mins' | 'secs'
+type StudyBlock = { id: number; kind: 'session' } & ({ minutes: number } | { value: number; unit: DurationUnit })
+export type SessionBlock = StudyBlock | { id: number; kind: 'task'; task: Task }
+
+export function blockDuration(block: StudyBlock): { value: number; unit: DurationUnit } {
+  return 'minutes' in block ? { value: block.minutes, unit: 'mins' } : block
+}
+
+export function blockSeconds(block: StudyBlock) {
+  const { value, unit } = blockDuration(block)
+  return unit === 'secs' ? value : value * 60
+}
+
+export function durationLimit(unit: DurationUnit) {
+  return unit === 'secs' ? maxSessionMinutes * 60 : maxSessionMinutes
+}
+
+export function blockTotal(blocks: SessionBlock[]) {
+  return blocks.reduce((total, block) => total + (block.kind === 'session' ? blockSeconds(block) : 0), 0)
+}
+
+export function canStartBlocks(blocks: SessionBlock[]) {
+  return blockTotal(blocks) > 0 && blocks.some(block => block.kind === 'task')
+}
+
+function templateBlocks(minutes: number): SessionBlock[] {
+  const tasks = ['eyes', 'stretch'] as const
+  const count = minutes < 45 ? 2 : 3
+  const checkpoints = Array.from({ length: Math.min(count - 1, minutes - 1) }, (_, index) => ({
+    minute: Math.floor((index + 1) * minutes / count), task: tasks[index],
+  }))
+  return blocksFromSchedule(minutes, checkpoints)
+}
+
+function blocksFromSchedule(minutes: number, checkpoints: Checkpoint[]): SessionBlock[] {
+  const blocks: SessionBlock[] = []
+  let previous = 0
+  for (const checkpoint of checkpoints) {
+    blocks.push({ id: blocks.length + 1, kind: 'session', minutes: checkpoint.minute - previous })
+    blocks.push({ id: blocks.length + 1, kind: 'task', task: checkpoint.task })
+    previous = checkpoint.minute
+  }
+  blocks.push({ id: blocks.length + 1, kind: 'session', minutes: minutes - previous })
+  if (!checkpoints.length) blocks.push({ id: blocks.length + 1, kind: 'task', task: 'eyes' })
+  return blocks
+}
+
+export function setupBlocks(state: Session): SessionBlock[] {
+  return state.blocks ?? blocksFromSchedule(state.minutes, scheduledCheckpoints(state))
+}
+
+export function currentBlock(state?: Session) {
+  return state?.blockIndex === undefined ? undefined : state.blocks?.[state.blockIndex]
+}
+
+export function focusPath(state: Session) {
+  if (state.phase !== 'FOCUS') return undefined
+  const current = currentBlock(state)
+  if (current?.kind === 'session' && state.blocks && state.blockIndex !== undefined) {
+    return { blocks: state.blocks, activeIndex: state.blockIndex, durationMs: blockSeconds(current) * 1000 }
+  }
+  // In-progress sessions saved before the block builder used checkpoint offsets.
+  // Project those offsets onto a timeline without changing the running timer.
+  const checkpoints = state.nextCheckpoint === undefined ? [] : scheduledCheckpoints(state)
+  const blocks = blocksFromSchedule(state.minutes, checkpoints)
+  if (!checkpoints.length && blocks.at(-1)?.kind === 'task') blocks.pop()
+  const activeIndex = Math.min((state.nextCheckpoint ?? 0) * 2, blocks.length - 1)
+  const block = blocks[activeIndex]
+  return { blocks, activeIndex, durationMs: block.kind === 'session' ? blockSeconds(block) * 1000 : state.minutes * minuteMs }
+}
+
+export function scheduledCare(state: Session) {
+  return Boolean(state.checkpointResumeQueue) || currentBlock(state)?.kind === 'task'
+}
 
 export function defaultCheckpoints(minutes: number): Checkpoint[] {
   if (minutes <= 1) return []
@@ -50,12 +124,15 @@ export const setupMs = 20_000
 export const thawMs = 60_000
 const bufferMs = 300_000
 export const rewardMs = 3_000
+export const photoRewardMs = 3_700
 
 export interface Session {
   phase: Phase
   step: number
   phaseEndsAt: number | null
   finishUsed?: boolean
+  blocks?: SessionBlock[]
+  blockIndex?: number
   checkpoints?: Checkpoint[]
   nextCheckpoint?: number
   checkpointResumeQueue?: Task[]
@@ -84,22 +161,24 @@ export interface Session {
   thawChoices?: Partial<Record<'lose' | 'redo' | 'pivot', number>>
 }
 
-export type WidgetState = Pick<Session, 'phase' | 'phaseEndsAt' | 'focusEndsAt' | 'checkpointRest' | 'minutes' | 'balance' | 'brainFog' | 'step' | 'previewWidget'> & { task?: string }
+export type WidgetState = Pick<Session, 'phase' | 'phaseEndsAt' | 'focusEndsAt' | 'checkpointRest' | 'minutes' | 'brainFog' | 'step' | 'previewWidget'> & {
+  task?: string
+  path?: { activeIndex: number; durationMs: number; blocks: { kind: SessionBlock['kind']; label: string }[] }
+}
 
 export type CheckMethod = 'local' | 'gemini' | 'quick'
 export type Action =
-  | { type: 'NAME_CHECKPOINT_TASK'; minute: number; name: string }
-  | { type: 'SAVE_CHECKPOINTS'; checkpoints: Checkpoint[] }
+  | { type: 'SET_BLOCKS'; blocks: SessionBlock[] }
+  | { type: 'BLOCK_TEMPLATE'; minutes: number }
+  | { type: 'NAME_BLOCK_TASK'; id: number; name: string }
   | { type: 'VERIFIED'; method: CheckMethod; demo?: boolean }
-  | { type: 'ADD_TASK'; name: string }
-  | { type: 'REMOVE_TASK'; task: Task }
-  | { type: 'SETUP' | 'START' | 'FOG' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'END' | 'NEW' | 'SKIP' | 'FINISH_BUFFER' | 'SKIP_BUFFER' | 'DEMO_FOG' | 'THAW_NOW' | 'RESET_BALANCE' }
-  | { type: 'MINUTES'; minutes: number }
+  | { type: 'SETUP' | 'START' | 'FOG' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'END' | 'NEW' | 'SKIP' | 'FINISH_BUFFER' | 'SKIP_BUFFER' | 'DEMO_FOG' | 'THAW_NOW' | 'RESET_BALANCE' | 'FULL_RESET' }
   | { type: 'BRAIN_FOG' | 'PREVIEW_WIDGET'; enabled: boolean }
-  | { type: 'TASK' | 'PIVOT'; task: Task }
+  | { type: 'PIVOT'; task: Task }
 
 export const initial: Session = {
-  phase: 'IDLE', step: 0, phaseEndsAt: null, setupStarted: false, minutes: 60, brainFog: true,
+  phase: 'IDLE', step: 0, phaseEndsAt: null, setupStarted: false, minutes: 30, brainFog: true,
+  blocks: blocksFromSchedule(30, [{ minute: 10, task: 'eyes' }]),
   selected: ['water', 'stretch', 'outside'], queue: [], balance: 100,
   completed: 0, earned: 0, lost: 0, spent: 0, reward: 0,
 }
@@ -109,17 +188,36 @@ function enter(state: Session, phase: Phase, phaseEndsAt: number | null): Sessio
 }
 
 function focus(state: Session, now: number) {
-  const total = state.minutes * minuteMs
+  const block = currentBlock(state)
+  const total = block?.kind === 'session' ? blockSeconds(block) * 1000 : state.minutes * minuteMs
   const remaining = state.focusRemaining ?? total
   const focusEndsAt = now + remaining
-  const checkpoint = state.nextCheckpoint === undefined ? undefined : scheduledCheckpoints(state)[state.nextCheckpoint]
+  const checkpoint = block || state.nextCheckpoint === undefined ? undefined : scheduledCheckpoints(state)[state.nextCheckpoint]
   const phaseEndsAt = checkpoint
     ? Math.max(now, focusEndsAt - (total - checkpoint.minute * minuteMs))
     : focusEndsAt
   return enter({ ...state, focusStartedAt: now, focusEndsAt, checkpointRest: undefined }, 'FOCUS', phaseEndsAt)
 }
 
+function startBlock(state: Session, index: number, at: number, now = at): Session {
+  const block = state.blocks?.[index]
+  if (!block) return recap(state)
+  const next = { ...state, blockIndex: index, focusRemaining: undefined, queue: [], checkpointRest: undefined }
+  if (block.kind === 'session') return focus(next, at)
+  return care({ ...next, queue: [block.task] }, now >= at + thawMs ? now : at, 0)
+}
+
+function finishTaskBlock(state: Session, at: number, now = at, reward = false) {
+  if (reward && (state.blocks?.filter(block => block.kind === 'task').length ?? 0) > 1) {
+    return enter({ ...state, queue: [], checkpointRest: true }, 'BUFFER_5M', at + 3_000)
+  }
+  return startBlock(state, (state.blockIndex ?? 0) + 1, at, now)
+}
+
 function finishFocus(state: Session, at: number, now: number) {
+  if (state.blockIndex !== undefined) {
+    return startBlock({ ...state, focusBlocks: (state.focusBlocks ?? 0) + 1 }, state.blockIndex + 1, at, now)
+  }
   const index = state.nextCheckpoint ?? 0
   const checkpoint = state.nextCheckpoint === undefined ? undefined : scheduledCheckpoints(state)[index]
   if (checkpoint) {
@@ -149,7 +247,7 @@ function care(state: Session, now: number, focusRemaining: number) {
 }
 
 function recap(state: Session) {
-  return enter({ ...state, queue: [], checkpointResumeQueue: undefined, checkpointRest: undefined }, 'RECAP', null)
+  return enter({ ...state, queue: [], blockIndex: undefined, checkpointResumeQueue: undefined, checkpointRest: undefined }, 'RECAP', null)
 }
 
 function recordThaw(state: Session, choice: 'lose' | 'redo' | 'pivot') {
@@ -161,6 +259,7 @@ function buffer(state: Session, now: number) {
 }
 
 function nextTask(state: Session, now: number) {
+  if (currentBlock(state)?.kind === 'task') return finishTaskBlock(state, now)
   if (state.checkpointResumeQueue) return finishCheckpoint(state, now)
   const queue = state.queue.slice(1)
   return queue.length
@@ -170,6 +269,7 @@ function nextTask(state: Session, now: number) {
 
 function override(state: Session, now: number) {
   const spent = { ...state, balance: state.balance - 5, spent: state.spent + 5 }
+  if (currentBlock(state)?.kind === 'task') return finishTaskBlock(spent, now)
   if (state.checkpointResumeQueue) return finishCheckpoint(spent, now)
   return state.focusRemaining === 0 ? recap(spent) : buffer(spent, now)
 }
@@ -186,14 +286,16 @@ export function advance(state: Session, now: number): Session {
         state = finishFocus(state, at, now)
         break
       case 'REWARD_SLIDE':
-        state = state.checkpointResumeQueue ? finishCheckpoint(state, at, true) : state.focusRemaining === 0
+        state = currentBlock(state)?.kind === 'task' ? finishTaskBlock(state, at, now, true)
+          : state.checkpointResumeQueue ? finishCheckpoint(state, at, true) : state.focusRemaining === 0
           ? recap(state)
           : focus({ ...state, queue: state.queue.slice(1) }, at)
         break
       case 'BUFFER_5M':
-        state = state.checkpointRest ? focus(state, at)
+        state = state.checkpointRest
+          ? currentBlock(state)?.kind === 'task' ? startBlock(state, (state.blockIndex ?? 0) + 1, at, now) : focus(state, at)
           : enter({ ...state, queue: state.queue.length ? state.queue : [...state.selected] }, 'CARE_LOCK',
-            (state.checkpointResumeQueue && now >= at + thawMs ? now : at) + thawMs)
+            (scheduledCare(state) && now >= at + thawMs ? now : at) + thawMs)
         break
     }
   }
@@ -206,6 +308,8 @@ export function canFinish(state: Session) {
 }
 
 export function reduce(saved: Session, action: Action, now: number): Session {
+  // A newer step lets already-open widgets discard messages from before reset.
+  if (action.type === 'FULL_RESET') return { ...initial, step: saved.step + 1, blocks: [] }
   const state = advance(saved, now)
   // A command from a timed-out view cannot act on the newly entered screen.
   if (saved !== state && action.type !== 'END') return state
@@ -213,60 +317,50 @@ export function reduce(saved: Session, action: Action, now: number): Session {
     case 'SETUP':
       return state.phase === 'IDLE' && !state.setupStarted
         ? { ...state, setupStarted: true, phaseEndsAt: now + setupMs } : state
-    case 'MINUTES':
+    case 'SET_BLOCKS': {
+      if (state.phase !== 'IDLE' || !Array.isArray(action.blocks)) return state
+      const ids = new Set<number>()
+      const tasks = careTasks(state)
+      for (const block of action.blocks) {
+        if (!block || !Number.isInteger(block.id) || ids.has(block.id)) return state
+        if (block.kind === 'session') {
+          const { value, unit } = blockDuration(block)
+          if ((unit !== 'mins' && unit !== 'secs') || !Number.isInteger(value) || value < 1 || value > durationLimit(unit)) return state
+        } else if (block.kind !== 'task' || !tasks.some(task => task.id === block.task)) return state
+        ids.add(block.id)
+      }
+      return { ...state, blocks: action.blocks }
+    }
+    case 'BLOCK_TEMPLATE':
       return state.phase === 'IDLE' && Number.isInteger(action.minutes) && action.minutes >= 1 && action.minutes <= maxSessionMinutes
-        ? { ...state, minutes: action.minutes } : state
-    case 'NAME_CHECKPOINT_TASK': {
+        ? { ...state, blocks: templateBlocks(action.minutes) } : state
+    case 'NAME_BLOCK_TASK': {
       if (state.phase !== 'IDLE' || typeof action.name !== 'string') return state
-      const checkpoints = scheduledCheckpoints(state)
+      const blocks = setupBlocks(state)
       const name = action.name.trim()
       if (!name || name.length > taskNameLimit || /[\r\n]/.test(name) ||
-          !checkpoints.some(item => item.minute === action.minute)) return state
+          !blocks.some(block => block.kind === 'task' && block.id === action.id)) return state
       const existing = careTasks(state).find(task => task.name.toLowerCase() === name.toLowerCase())
       const custom: CustomTask = { id: `custom:${name.toLowerCase()}`, name, isCustom: true }
       return {
         ...state,
         customTasks: existing ? state.customTasks : [...(state.customTasks ?? []), custom],
-        checkpoints: checkpoints.map(item => item.minute === action.minute ? { ...item, task: existing?.id ?? custom.id } : item),
+        blocks: blocks.map(block => block.kind === 'task' && block.id === action.id
+          ? { ...block, task: existing?.id ?? custom.id } : block),
       }
-    }
-    case 'SAVE_CHECKPOINTS': {
-      if (state.phase !== 'IDLE' || !Array.isArray(action.checkpoints) || state.minutes <= 1) return state
-      const checkpoints: Checkpoint[] = []
-      for (const checkpoint of action.checkpoints) {
-        if (!checkpoint || !Number.isFinite(checkpoint.minute) || !careTasks(state).some(task => task.id === checkpoint.task)) return state
-        const minute = Math.max(1, Math.min(state.minutes - 1, Math.round(checkpoint.minute)))
-        if (checkpoints.some(item => item.minute === minute)) return state
-        checkpoints.push({ minute, task: checkpoint.task })
-      }
-      return { ...state, checkpoints: checkpoints.sort((a, b) => a.minute - b.minute) }
     }
     case 'BRAIN_FOG':
       return state.phase === 'IDLE' ? { ...state, brainFog: action.enabled } : state
-    case 'ADD_TASK': {
-      if (state.phase !== 'IDLE' || state.selected.length >= 5 || typeof action.name !== 'string') return state
-      const name = action.name.trim()
-      if (!name || name.length > taskNameLimit || /[\r\n]/.test(name)) return state
-      if (careTasks(state).some(task => task.name.toLowerCase() === name.toLowerCase())) return state
-      const task: CustomTask = { id: `custom:${name.toLowerCase()}`, name, isCustom: true }
-      return { ...state, customTasks: [...(state.customTasks ?? []), task], selected: [...state.selected, task.id] }
-    }
-    case 'REMOVE_TASK':
-      return state.phase === 'IDLE' && state.customTasks?.some(task => task.id === action.task)
-        ? { ...state, customTasks: state.customTasks.filter(task => task.id !== action.task), selected: state.selected.filter(id => id !== action.task),
-            checkpoints: state.checkpoints?.map(item => item.task === action.task ? { ...item, task: 'eyes' } : item) }
-        : state
-    case 'TASK':
-      if (state.phase !== 'IDLE' || !careTasks(state).some(task => task.id === action.task)) return state
-      return state.selected.includes(action.task)
-        ? { ...state, selected: state.selected.filter(task => task !== action.task) }
-        : state.selected.length < 5 ? { ...state, selected: [...state.selected, action.task] } : state
     case 'PREVIEW_WIDGET':
       return typeof action.enabled === 'boolean' && (!action.enabled || state.phase === 'IDLE')
         ? { ...state, previewWidget: action.enabled, step: state.step + 1 } : state
-    case 'START':
-      return state.phase === 'IDLE' && state.selected.length >= 3 && state.selected.length <= 5
-        ? focus({ ...state, previewWidget: false, nextCheckpoint: 0 }, now) : state
+    case 'START': {
+      if (state.phase !== 'IDLE') return state
+      const blocks = setupBlocks(state)
+      return canStartBlocks(blocks)
+        ? startBlock({ ...state, blocks, minutes: blockTotal(blocks) / 60, previewWidget: false, nextCheckpoint: undefined }, 0, now)
+        : state
+    }
     case 'FOG':
       return state.phase === 'FOCUS' && state.brainFog ? care(state, now, (state.focusEndsAt ?? state.phaseEndsAt ?? now) - now) : state
     case 'FINISH_BUFFER':
@@ -286,7 +380,7 @@ export function reduce(saved: Session, action: Action, now: number): Session {
       return enter({
         ...state, reward, rewardNote, rewardCheck: action.method, rewardDemo: action.demo === true, balance: state.balance + reward,
         earned: state.earned + reward, completed: state.completed + 1,
-      }, 'REWARD_SLIDE', now + rewardMs)
+      }, 'REWARD_SLIDE', now + (action.method === 'gemini' && !action.demo ? photoRewardMs : rewardMs))
     }
     case 'THAW_NOW':
       return state.phase === 'CARE_LOCK' && state.phaseEndsAt !== null
@@ -313,7 +407,7 @@ export function reduce(saved: Session, action: Action, now: number): Session {
         ? recap(state) : state
     case 'NEW':
       return state.phase === 'RECAP' ? {
-        ...initial, step: state.step + 1, balance: state.balance, minutes: state.minutes, checkpoints: state.checkpoints,
+        ...initial, step: state.step + 1, balance: state.balance, minutes: state.minutes, blocks: state.blocks, checkpoints: state.checkpoints,
         brainFog: state.brainFog, customTasks: state.customTasks, selected: state.selected, setupStarted: true, phaseEndsAt: now + setupMs,
       } : state
     case 'SKIP':

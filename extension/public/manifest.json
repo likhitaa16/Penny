@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Penny",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A penny for your thoughts. Study with gentle care pauses.",
   "permissions": [
     "storage",
@@ -47,7 +47,6 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "igloo.png",
         "penny-48.png"
       ],
       "matches": [

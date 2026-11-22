@@ -201,6 +201,22 @@ function scenePainter(ctx: CanvasRenderingContext2D) {
     ctx.fillText(label, x + 13, y + 2)
   }
 
+  function burst(x: number, y: number, age: number, count: number) {
+    if (age < 0 || age > 1.05) return
+    const colors = [gold, pink, '#a3ecd5', '#eefbff']
+    for (let i = 0; i < count; i++) {
+      const angle = i * Math.PI * 2 / count
+      const speed = 21 + i % 4 * 13
+      const dx = Math.cos(angle) * speed * age
+      const dy = Math.sin(angle) * speed * age + 27 * age ** 2
+      const size = age < .65 ? 3 : 2
+      box(colors[i % colors.length], x + dx, y + dy, size, i % 3 ? size : size + 2)
+      if (i % 4 === 0 && age < .55) {
+        box('#fff7d8', x + dx - 2, y + dy + 1, size + 4, 1)
+      }
+    }
+  }
+
   return (scene: Scene, night: boolean, time: number, progress: number, pancake: boolean, reduced: boolean, balance: number) => {
     const t = reduced ? 0 : time
     if (scene === 'focus') {
@@ -223,9 +239,8 @@ function scenePainter(ctx: CanvasRenderingContext2D) {
           box('#d3f7f5', 240 + i * 8, 69 - (t - .65) * (25 + i * 8), 3, 2)
         }
       }
-      igloo(279, 8, night)
+      penny(296, 28, 0, 0, .65)
       frozenCoin(progress, t)
-      collector(balance, 278, 41)
       return
     }
 
@@ -236,6 +251,11 @@ function scenePainter(ctx: CanvasRenderingContext2D) {
       collector(landed ? balance : Math.max(0, balance - 1), 273, 42)
       if (landed) {
         coin(268, 59)
+        burst(256, 49, t - 2.55, 19)
+        if (t >= 2.68 && t <= 3.56) {
+          const peek = Math.sin((t - 2.68) / .88 * Math.PI)
+          penny(256, 59 - 10 * peek, 0, 0, .42)
+        }
         box('#fff3bd', 276, 49, 2, 7)
         box('#fff3bd', 274, 51, 6, 2)
         return
@@ -244,8 +264,11 @@ function scenePainter(ctx: CanvasRenderingContext2D) {
       const slide = smooth((t - 1.2) / 1.02)
       const entering = smooth((t - 2.22) / .33)
       const x = blend(78 + 60 * flight + 92 * slide, 257, entering)
-      const y = blend(78 - 30 * flight - Math.sin(flight * Math.PI) * 40, 56, entering)
-      penny(x, y, blend(-.2 * Math.sin(flight * Math.PI), Math.PI / 2, slide), 0, blend(1, .16, entering))
+      const hop = t >= 1.25 && t < 1.83 ? Math.sin((t - 1.25) / .58 * Math.PI) * 10 : 0
+      const y = blend(78 - 30 * flight - Math.sin(flight * Math.PI) * 40 - hop, 56, entering)
+      penny(x, y, blend(-.2 * Math.sin(flight * Math.PI), Math.PI / 2, slide), Math.sin(t * 14), blend(1.13, .16, entering))
+      burst(116, 19, t - .64, 16)
+      burst(165, 60, t - 1.25, 9)
       if (t < .65) {
         coin(116, blend(1, 15, (t / .65) ** 2))
       } else {
