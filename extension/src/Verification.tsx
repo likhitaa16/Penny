@@ -10,6 +10,7 @@ interface Props {
   apiKey: string
   waitForCamera?: boolean
   onDefer?: () => void
+  onPause: () => void
   onClose: () => void
   onPass: (method: CheckMethod) => Promise<boolean>
 }
@@ -20,7 +21,7 @@ function stopCamera(video: HTMLVideoElement) {
   if (stream instanceof MediaStream) stream.getTracks().forEach(track => track.stop())
 }
 
-export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, onDefer, onClose, onPass }: Props) {
+export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, onDefer, onPause, onClose, onPass }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const video = useRef<HTMLVideoElement>(null)
   const operation = useRef<AbortController | null>(null)
@@ -176,6 +177,7 @@ export function Verification({ task, time, lightingDemo, apiKey, waitForCamera, 
           : <button type="button" disabled={!ready || busy || committing} onClick={startCapture}>Capture Check</button>)}
       {!cameraEnabled && !offline && <button type="button" onClick={() => setCameraEnabled(true)}>Open camera</button>}
       {onDefer && <button type="button" disabled={committing} onClick={onDefer}>5 more mins</button>}
+      <button type="button" disabled={busy || committing} onClick={onPause}>Pause timer</button>
       <button className="check-primary" type="button" disabled={committing} onClick={() => void accept('quick')}>No Camera / Quick Check-In</button>
     </div>
   </dialog>

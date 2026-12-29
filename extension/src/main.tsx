@@ -5,7 +5,7 @@ import { BlockBuilder } from './BlockBuilder'
 import { PixelScene } from './PixelScene'
 import { SessionTimeline } from './SessionTimeline'
 import { Verification } from './Verification'
-import { advance, canFinish, canStartBlocks, focusPath, scheduledCare, setupBlocks, careTasks, thawMs, photoRewardMs, type Action, type CheckMethod, type Session } from './session'
+import { advance, canFinish, canPause, canStartBlocks, focusPath, scheduledCare, setupBlocks, careTasks, thawMs, photoRewardMs, type Action, type CheckMethod, type Session } from './session'
 import './styles.css'
 
 const flow = ['Block', 'Dive', 'Care', 'Catch'] as const
@@ -62,7 +62,7 @@ function useSession() {
     }
   }, [])
 
-  const phaseEndsAt = saved?.phaseEndsAt
+  const phaseEndsAt = saved?.pausedAt === undefined ? saved?.phaseEndsAt : null
   useEffect(() => {
     if (phaseEndsAt == null) return
     const timer = window.setTimeout(() => void send(), Math.max(0, phaseEndsAt - Date.now()))
@@ -104,7 +104,9 @@ function RecapNote({ state, apiKey }: { state: Session; apiKey: string }) {
 }
 
 function App() {
-  const { state, now, busy, error, send } = useSession()
+  const { state, now: wallClock, busy, error, send } = useSession()
+  const paused = state?.pausedAt !== undefined
+  const now = state?.pausedAt ?? wallClock
   const [demoOpen, setDemoOpen] = useState(false)
   const [pivot, setPivot] = useState('')
   const [check, setCheck] = useState<{ step: number; demo: boolean; scheduled?: boolean }>()
@@ -129,7 +131,7 @@ function App() {
   const segmentProgress = 1 - remaining / focusDurationMs
   const currentStep = state?.checkpointRest ? 3 : phaseStep[state?.phase ?? 'IDLE']
   const task = tasks.find(item => item.id === state?.queue[0])
-  const canVerify = state?.phase === 'CARE_LOCK' && state.phaseEndsAt !== null
+  const canVerify = state?.phase === 'CARE_LOCK' && state.phaseEndsAt !== null && !paused
   const scheduledStep = canVerify && scheduledCare(state) ? state.step : undefined
   useEffect(() => {
     if (scheduledStep !== undefined) setCheck({ step: scheduledStep, demo: false, scheduled: true })
@@ -179,32 +181,32 @@ function App() {
           {path && <SessionTimeline blocks={path.blocks} tasks={tasks} activeIndex={path.activeIndex}
             progress={segmentProgress} remaining={clock(focusRemaining)} />}
           <div className="center focus-main">
-            <PixelScene scene="focus" startedAt={state.focusStartedAt} progress={1 - segmentProgress} />
-            <h1>Deep work</h1>
+            <PixelScene scene={paused ? 'break' : 'focus'} startedAt={state.focusStartedAt} progress={1 - segmentProgress} />
+            <h1>{paused ? 'Paused' : 'Deep work'}</h1>
             {path && <span className="chip">Block {path.activeIndex + 1}/{path.blocks.length}</span>}
             {!path && <p className="timer" aria-label="Focus time remaining">{clock(focusRemaining)}</p>}
             <div className="status-chips">
               <span className="chip">{clock(focusDurationMs - remaining)} elapsed</span>
             </div>
-            {state.brainFog && button('Brain Fog / Stuck', { type: 'FOG' }, 'primary')}
+            {state.brainFog && !paused && button('Brain Fog / Stuck', { type: 'FOG' }, 'primary')}
           </div>
         </div>}
 
         {state?.phase === 'CARE_LOCK' && task && <div className="center">
           <PixelScene scene="care" />
-          <p className="eyebrow">{scheduledCare(state) ? 'Task block' : 'Care Pause'} · {state.queue.length} {state.queue.length === 1 ? 'task' : 'tasks'} left</p>
+          <p className="eyebrow">{paused ? 'Paused' : scheduledCare(state) ? 'Task block' : 'Care Pause'} · {state.queue.length} {state.queue.length === 1 ? 'task' : 'tasks'} left</p>
           <h1>{task.name}</h1>
           <div className="ice-wrap" style={{ '--ice': `${remaining / thawMs * 100}%` } as CSSProperties} aria-hidden="true">
             <div className="ice" /><span className="coin">1</span>
           </div>
           {state.phaseEndsAt !== null ? <>
             <p className="timer" aria-label="Thaw time remaining">{clock(remaining)}</p>
-            <div className="options justify-center care-actions">
+            {!paused && <div className="options justify-center care-actions">
               <button className="primary" disabled={busy} onClick={() => setCheck({ step: state.step, demo: false })}>
                 Complete Care Task
               </button>
               {canFinish(state) && button('5 more mins', { type: 'FINISH_BUFFER' }, 'finish')}
-            </div>
+            </div>}
           </> : <>
             <p>Ice thawed</p>
             <div className="options justify-center">
@@ -243,7 +245,7 @@ function App() {
 
         {state?.phase === 'BUFFER_5M' && <div className="center">
           <PixelScene scene="break" pancake={state.checkpointRest || (state.breaks ?? 0) > 1} />
-          <h1>{state.checkpointRest ? 'Care break' : '5 more mins'}</h1>
+          <h1>{paused ? 'Paused' : state.checkpointRest ? 'Care break' : '5 more mins'}</h1>
           <p className="timer" aria-label={state.checkpointRest ? 'Time until focus resumes' : 'Time remaining before Care Pause'}>{clock(remaining)}</p>
         </div>}
 
@@ -270,6 +272,8 @@ function App() {
         </div>}
 
         {state && state.phase !== 'IDLE' && state.phase !== 'RECAP' && <div className="session-tools">
+          {paused ? button('Resume timer', { type: 'RESUME' })
+            : canPause(state) && button('Pause timer', { type: 'PAUSE' })}
           {state.phase === 'CARE_LOCK' && button('Override · 5 pennies', { type: 'OVERRIDE' }, '', state.balance < 5)}
           {button('End session', { type: 'END' }, 'quiet')}
         </div>}
@@ -299,7 +303,7 @@ function App() {
     {canVerify && task && check?.step === state.step &&
       <Verification key={state.step} task={task} time={clock(remaining)} lightingDemo={check.demo}
         apiKey={geminiApiKey} waitForCamera={check.scheduled}
-        onDefer={check.scheduled && canFinish(state) ? act({ type: 'FINISH_BUFFER' }) : undefined} onClose={() => setCheck(undefined)} onPass={verify} />}
+        onDefer={check.scheduled && canFinish(state) ? act({ type: 'FINISH_BUFFER' }) : undefined} onPause={act({ type: 'PAUSE' })} onClose={() => setCheck(undefined)} onPass={verify} />}
   </main>
 }
 

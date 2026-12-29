@@ -1,6 +1,7 @@
 import { advance, initial, reduce, careTasks, scheduledCare, focusPath, blockDuration, type Action, type Session, type WidgetState } from './session'
 
 const key = 'pennySession'
+const widgetActions = ['FOG', 'PAUSE', 'RESUME']
 const workspace = chrome.runtime.getURL('index.html')
 type View = Pick<Session, 'step' | 'phaseEndsAt'>
 type Request = { action?: Action; view?: View; openCare?: boolean }
@@ -34,7 +35,7 @@ async function armTimer(phaseEndsAt: number | null) {
 }
 
 function widgetState(state: Session): WidgetState {
-  const { phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes, brainFog, step, previewWidget, queue } = state
+  const { phase, phaseEndsAt, pausedAt, focusEndsAt, checkpointRest, minutes, brainFog, step, previewWidget, queue } = state
   const tasks = new Map(careTasks(state).map(task => [task.id, task.name]))
   const focus = focusPath(state)
   const path = focus ? { ...focus, blocks: focus.blocks.map(item => {
@@ -42,7 +43,7 @@ function widgetState(state: Session): WidgetState {
     const { value, unit } = blockDuration(item)
     return { kind: item.kind, label: `${value} ${unit}` }
   }) } : undefined
-  return { phase, phaseEndsAt, focusEndsAt, checkpointRest, minutes,
+  return { phase, phaseEndsAt, pausedAt, focusEndsAt, checkpointRest, minutes,
     brainFog, step, previewWidget, task: tasks.get(queue[0]), path }
 }
 
@@ -126,7 +127,7 @@ function update({ action, view }: Request = {}, restore = false) {
         void refreshWidgets(next, restore || (showsWidget(next) && !showsWidget(saved))).catch(console.error)
       }
     }
-    await armTimer(next.phaseEndsAt)
+    await armTimer(next.pausedAt === undefined ? next.phaseEndsAt : null)
     return { state: next, enteredCare: current.phase === 'FOCUS' && next.phase === 'CARE_LOCK' }
   })
   pending = operation.catch(console.error)
@@ -137,7 +138,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id || message?.channel !== key) return
   const fromWorkspace = sender.url?.split(/[?#]/, 1)[0] === workspace
   const fromWidget = !fromWorkspace && sender.tab && sender.frameId === 0
-  if (!fromWorkspace && (!fromWidget || (message.action && message.action.type !== 'FOG'))) return
+  if (!fromWorkspace && (!fromWidget || (message.action && !widgetActions.includes(message.action.type)))) return
   void update(message).then(async result => {
     if (fromWidget && result.state.phase === 'CARE_LOCK' &&
         (message.openCare === true || (result.enteredCare && message.action?.type === 'FOG'))) {

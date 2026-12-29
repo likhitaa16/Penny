@@ -130,6 +130,8 @@ export interface Session {
   phase: Phase
   step: number
   phaseEndsAt: number | null
+  // While set, every deadline is frozen as of this moment.
+  pausedAt?: number
   finishUsed?: boolean
   blocks?: SessionBlock[]
   blockIndex?: number
@@ -161,7 +163,7 @@ export interface Session {
   thawChoices?: Partial<Record<'lose' | 'redo' | 'pivot', number>>
 }
 
-export type WidgetState = Pick<Session, 'phase' | 'phaseEndsAt' | 'focusEndsAt' | 'checkpointRest' | 'minutes' | 'brainFog' | 'step' | 'previewWidget'> & {
+export type WidgetState = Pick<Session, 'phase' | 'phaseEndsAt' | 'pausedAt' | 'focusEndsAt' | 'checkpointRest' | 'minutes' | 'brainFog' | 'step' | 'previewWidget'> & {
   task?: string
   path?: { activeIndex: number; durationMs: number; blocks: { kind: SessionBlock['kind']; label: string }[] }
 }
@@ -172,7 +174,7 @@ export type Action =
   | { type: 'BLOCK_TEMPLATE'; minutes: number }
   | { type: 'NAME_BLOCK_TASK'; id: number; name: string }
   | { type: 'VERIFIED'; method: CheckMethod; demo?: boolean }
-  | { type: 'SETUP' | 'START' | 'FOG' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'END' | 'NEW' | 'SKIP' | 'FINISH_BUFFER' | 'SKIP_BUFFER' | 'DEMO_FOG' | 'THAW_NOW' | 'RESET_BALANCE' | 'FULL_RESET' }
+  | { type: 'SETUP' | 'START' | 'FOG' | 'LOSE' | 'REDO' | 'OVERRIDE' | 'END' | 'NEW' | 'SKIP' | 'FINISH_BUFFER' | 'SKIP_BUFFER' | 'DEMO_FOG' | 'THAW_NOW' | 'RESET_BALANCE' | 'FULL_RESET' | 'PAUSE' | 'RESUME' }
   | { type: 'BRAIN_FOG' | 'PREVIEW_WIDGET'; enabled: boolean }
   | { type: 'PIVOT'; task: Task }
 
@@ -184,7 +186,7 @@ export const initial: Session = {
 }
 
 function enter(state: Session, phase: Phase, phaseEndsAt: number | null): Session {
-  return { ...state, phase, phaseEndsAt, step: state.step + 1 }
+  return { ...state, phase, phaseEndsAt, pausedAt: undefined, step: state.step + 1 }
 }
 
 function focus(state: Session, now: number) {
@@ -274,7 +276,23 @@ function override(state: Session, now: number) {
   return state.focusRemaining === 0 ? recap(spent) : buffer(spent, now)
 }
 
+export function canPause(state: Session) {
+  return state.pausedAt === undefined && state.phaseEndsAt !== null &&
+    (state.phase === 'FOCUS' || state.phase === 'CARE_LOCK' || state.phase === 'BUFFER_5M')
+}
+
+function resume(state: Session, now: number): Session {
+  const shift = Math.max(0, now - (state.pausedAt ?? now))
+  return {
+    ...state, pausedAt: undefined, step: state.step + 1,
+    phaseEndsAt: state.phaseEndsAt === null ? null : state.phaseEndsAt + shift,
+    focusEndsAt: state.focusEndsAt === undefined ? undefined : state.focusEndsAt + shift,
+    focusStartedAt: state.focusStartedAt === undefined ? undefined : state.focusStartedAt + shift,
+  }
+}
+
 export function advance(state: Session, now: number): Session {
+  if (state.pausedAt !== undefined) return state
   while (state.phaseEndsAt !== null && state.phaseEndsAt <= now) {
     const at = state.phaseEndsAt
     switch (state.phase) {
@@ -310,6 +328,14 @@ export function canFinish(state: Session) {
 export function reduce(saved: Session, action: Action, now: number): Session {
   // A newer step lets already-open widgets discard messages from before reset.
   if (action.type === 'FULL_RESET') return { ...initial, step: saved.step + 1, blocks: [] }
+  if (saved.pausedAt !== undefined && action.type !== 'RESET_BALANCE') {
+    if (action.type === 'PAUSE') return saved
+    // Other commands continue from the frozen time. Ones that do nothing leave the pause in place.
+    const running = resume(saved, now)
+    if (action.type === 'RESUME') return running
+    const next = reduce(running, action, now)
+    return next === running ? saved : next
+  }
   const state = advance(saved, now)
   // A command from a timed-out view cannot act on the newly entered screen.
   if (saved !== state && action.type !== 'END') return state
@@ -361,6 +387,10 @@ export function reduce(saved: Session, action: Action, now: number): Session {
         ? startBlock({ ...state, blocks, minutes: blockTotal(blocks) / 60, previewWidget: false, nextCheckpoint: undefined }, 0, now)
         : state
     }
+    case 'PAUSE':
+      return canPause(state) ? { ...state, pausedAt: now, step: state.step + 1 } : state
+    case 'RESUME':
+      return state
     case 'FOG':
       return state.phase === 'FOCUS' && state.brainFog ? care(state, now, (state.focusEndsAt ?? state.phaseEndsAt ?? now) - now) : state
     case 'FINISH_BUFFER':

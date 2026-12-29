@@ -1,7 +1,7 @@
 import type { WidgetState } from './session'
 
 (() => {
-  const version = 'horizontal-v2'
+  const version = 'horizontal-v3'
   const scope = globalThis as typeof globalThis & { pennyWidget?: { version: string; dispose: () => void } }
   if (scope.pennyWidget?.version === version) return
   let pennyUrl: string
@@ -76,6 +76,7 @@ import type { WidgetState } from './session'
   phase.className = 'phase'
   const fog = document.createElement('button')
   fog.textContent = 'Brain Fog / Stuck'
+  const pause = document.createElement('button')
   const toggle = document.createElement('button')
   const trackViewport = document.createElement('div')
   trackViewport.className = 'track-viewport'
@@ -91,7 +92,7 @@ import type { WidgetState } from './session'
   const marker = icon.cloneNode() as HTMLImageElement
   traveler.append(marker)
   trackViewport.append(track)
-  pill.append(grip, phase, fog, toggle, trackViewport)
+  pill.append(grip, phase, pause, fog, toggle, trackViewport)
   let renderedPath: WidgetState['path']
 
   function renderPath(path: NonNullable<WidgetState['path']>, fraction: number) {
@@ -220,7 +221,7 @@ import type { WidgetState } from './session'
     dispose()
   }
 
-  async function send(payload: { openCare?: boolean; action?: { type: 'FOG' }; view?: Pick<WidgetState, 'step' | 'phaseEndsAt'> } = {}) {
+  async function send(payload: { openCare?: boolean; action?: { type: 'FOG' | 'PAUSE' | 'RESUME' }; view?: Pick<WidgetState, 'step' | 'phaseEndsAt'> } = {}) {
     const context = runtime()
     if (!context) return
     try {
@@ -256,15 +257,18 @@ import type { WidgetState } from './session'
       schedule(null)
       return
     }
-    schedule(state.phaseEndsAt)
-    const remaining = state.phaseEndsAt === null ? 0 : Math.max(0, state.phaseEndsAt - Date.now())
-    if (state.phaseEndsAt !== null && !remaining && syncedPhaseEnd !== state.phaseEndsAt) {
+    const paused = state.pausedAt !== undefined
+    const now = state.pausedAt ?? Date.now()
+    schedule(paused ? null : state.phaseEndsAt)
+    const remaining = state.phaseEndsAt === null ? 0 : Math.max(0, state.phaseEndsAt - now)
+    if (!paused && state.phaseEndsAt !== null && !remaining && syncedPhaseEnd !== state.phaseEndsAt) {
       syncedPhaseEnd = state.phaseEndsAt
       void requestState()
     }
 
     if (state.phase === 'CARE_LOCK') {
       host.remove()
+      heading.textContent = paused ? 'Care Pause · Timer paused' : 'Care Pause'
       taskTitle.textContent = state.task ?? 'Time for a reset.'
       careTime.textContent = state.phaseEndsAt === null ? 'The ice has thawed' : formatTime(remaining)
       if (!overlay.isConnected) {
@@ -284,21 +288,25 @@ import type { WidgetState } from './session'
     if (!host.matches(':popover-open')) host.showPopover()
 
     const displayRemaining = state.phase === 'FOCUS' && state.focusEndsAt !== undefined
-      ? Math.max(0, state.focusEndsAt - Date.now()) : remaining
+      ? Math.max(0, state.focusEndsAt - now) : remaining
     const status = {
       IDLE: ['Idle preview', 'Demo preview', 0],
       FOCUS: ['Focus', 'Focus time remaining', state.path?.durationMs ?? state.minutes * 60_000],
       BUFFER_5M: state.checkpointRest ? (['Care break', 'Time until focus resumes', 3_000] as const) : (['5 more mins', 'Time remaining before Care Pause', 300_000] as const),
     } as const
-    const [label, timerLabel, duration] = status[state.phase as keyof typeof status]
+    const [phaseLabel, timerLabel, duration] = status[state.phase as keyof typeof status]
+    const label = paused ? 'Paused' : phaseLabel
     phase.textContent = duration && state.phaseEndsAt !== null
-      ? minimized ? formatTime(displayRemaining) : `${label} · ${formatTime(displayRemaining)}`
+      ? minimized && !paused ? formatTime(displayRemaining) : `${label} · ${formatTime(displayRemaining)}`
       : label
-    phase.setAttribute('aria-label', duration ? `${timerLabel}: ${formatTime(displayRemaining)}` : label)
+    phase.setAttribute('aria-label', duration ? `${paused ? 'Paused. ' : ''}${timerLabel}: ${formatTime(displayRemaining)}` : label)
     const path = state.phase === 'FOCUS' ? state.path : undefined
     trackViewport.hidden = minimized || !path
     if (path && !minimized) renderPath(path, Math.min(1, Math.max(0, 1 - remaining / path.durationMs)))
-    fog.hidden = minimized || state.phase !== 'FOCUS' || !state.brainFog
+    pause.hidden = minimized || !duration
+    pause.textContent = paused ? 'Resume' : 'Pause'
+    pause.setAttribute('aria-label', paused ? 'Resume timer' : 'Pause timer')
+    fog.hidden = minimized || paused || state.phase !== 'FOCUS' || !state.brainFog
     toggle.textContent = minimized ? '+' : '−'
     toggle.setAttribute('aria-label', minimized ? 'Expand Penny' : 'Minimize Penny')
     toggle.setAttribute('aria-expanded', String(!minimized))
@@ -319,6 +327,17 @@ import type { WidgetState } from './session'
     if (reply?.state) sync(reply.state)
     else if (!lifetime.signal.aborted) fog.title = 'Penny could not start the Care Pause. Try again.'
     fog.disabled = false
+  }
+
+  pause.onclick = async () => {
+    if (!state) return
+    pause.disabled = true
+    const reply = await send({
+      action: { type: state.pausedAt === undefined ? 'PAUSE' : 'RESUME' },
+      view: { step: state.step, phaseEndsAt: state.phaseEndsAt },
+    })
+    if (reply?.state) sync(reply.state)
+    pause.disabled = false
   }
 
   let drag: { pointer: number; dx: number; dy: number } | undefined
