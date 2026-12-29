@@ -22,7 +22,7 @@ Care Pause covers open HTTP and HTTPS tabs without navigating away. Penny’s ow
 
 Select **Pause timer** in Penny, or **Pause** on the floating widget, to freeze a focus block, care task, or 5-minute buffer. **Resume** continues from the same time, even if Chrome was closed. Care Pause keeps covering web tabs while its timer is paused.
 
-Choose **5 more mins** at the start of a Care Pause to resume browsing briefly. The pending care tasks return at the end of five minutes, with a fresh ice timer. During Focus, the buffer, and Care Pause, the floating Penny widget shows the current countdown on regular web pages. During focus it also shows the horizontal block path. Minimize it to keep just the timer. In setup, open **Demo** and select **Preview widget in Idle** to try it before starting. Drag it by Penny or use the arrow keys while its move button is focused.
+Choose **5 more mins** at the start of a Care Pause to resume browsing briefly. The pending care tasks return at the end of five minutes, with a fresh ice timer. During Focus, the buffer, and Care Pause, the floating Penny widget shows the current countdown on regular web pages. During focus it also shows the horizontal block path. Minimize it to keep just the timer. In setup, open **Demo** and select **Preview widget in Idle** to try it before starting. Drag it by Penny or use the arrow keys while its move button is focused. Its position and minimized state are shared by all tabs until Chrome closes.
 
 Penny saves the wallet, setup preferences, and active session in Chrome’s local extension storage. The Gemini key in `.env.example` is reserved for a future server-side integration.
 

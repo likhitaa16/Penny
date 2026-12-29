@@ -1,7 +1,7 @@
 import type { WidgetState } from './session'
 
 (() => {
-  const version = 'horizontal-v3'
+  const version = 'horizontal-v4'
   const scope = globalThis as typeof globalThis & { pennyWidget?: { version: string; dispose: () => void } }
   if (scope.pennyWidget?.version === version) return
   let pennyUrl: string
@@ -24,8 +24,14 @@ import type { WidgetState } from './session'
   let armedFor: number | null = null
   let syncedPhaseEnd: number | undefined
   let minimized = false
-  let x: number | undefined
-  let y: number | undefined
+  // Offsets from the nearest screen edges, so a corner stays a corner at any window or widget size.
+  type Anchor = { fromRight: boolean; dx: number; fromBottom: boolean; dy: number }
+  type Layout = { anchor?: Anchor; minimized?: boolean }
+  const layoutKey = 'pennyWidgetLayout'
+  const defaultInset = 'auto 18px 18px auto'
+  let anchor: Anchor | undefined
+  let drag: { pointer: number; dx: number; dy: number; moved?: boolean } | undefined
+  let layoutReady = false
   const host = document.createElement('div')
   host.dataset.pennyWidget = version
   host.popover = 'manual'
@@ -71,6 +77,8 @@ import type { WidgetState } from './session'
   icon.src = pennyUrl
   icon.width = icon.height = 20
   icon.alt = ''
+  // A native image drag can cancel the pointer drag partway.
+  icon.draggable = false
   grip.append(icon)
   const phase = document.createElement('span')
   phase.className = 'phase'
@@ -128,10 +136,52 @@ import type { WidgetState } from './session'
   }
   shadow.append(pill)
 
+  function applyAnchor() {
+    if (!anchor) {
+      host.style.setProperty('inset', defaultInset, 'important')
+      return
+    }
+    const maxX = Math.max(0, innerWidth - host.offsetWidth)
+    const maxY = Math.max(0, innerHeight - host.offsetHeight)
+    const left = Math.max(0, Math.min(anchor.fromRight ? maxX - anchor.dx : anchor.dx, maxX))
+    const top = Math.max(0, Math.min(anchor.fromBottom ? maxY - anchor.dy : anchor.dy, maxY))
+    host.style.setProperty('inset', `${top}px auto auto ${left}px`, 'important')
+  }
+
   function place(left: number, top: number) {
-    x = Math.max(0, Math.min(left, innerWidth - host.offsetWidth))
-    y = Math.max(0, Math.min(top, innerHeight - host.offsetHeight))
-    host.style.setProperty('inset', `${y}px auto auto ${x}px`, 'important')
+    const maxX = Math.max(0, innerWidth - host.offsetWidth)
+    const maxY = Math.max(0, innerHeight - host.offsetHeight)
+    const x = Math.max(0, Math.min(left, maxX))
+    const y = Math.max(0, Math.min(top, maxY))
+    const fromRight = x > maxX / 2
+    const fromBottom = y > maxY / 2
+    anchor = { fromRight, dx: fromRight ? maxX - x : x, fromBottom, dy: fromBottom ? maxY - y : y }
+    applyAnchor()
+  }
+
+  function applyLayout(layout?: Layout) {
+    if (drag) return
+    anchor = layout?.anchor
+    const nextMinimized = layout?.minimized === true
+    if (minimized && !nextMinimized) renderedPath = undefined
+    minimized = nextMinimized
+  }
+
+  async function loadLayout() {
+    if (!runtime()) return
+    try {
+      const saved = await chrome.storage.session.get(layoutKey)
+      applyLayout(saved[layoutKey] as Layout | undefined)
+    } catch {
+      runtime()
+    }
+    layoutReady = true
+  }
+
+  function saveLayout() {
+    if (!runtime()) return
+    const layout: Layout = { anchor, minimized }
+    void chrome.storage.session.set({ [layoutKey]: layout }).catch(() => { runtime() })
   }
 
   const overlay = document.createElement('dialog')
@@ -249,7 +299,7 @@ import type { WidgetState } from './session'
   }
 
   function refresh() {
-    if (!runtime()) return
+    if (!runtime() || !layoutReady) return
     const visible = state && (state.phase === 'FOCUS' || state.phase === 'BUFFER_5M' ||
       state.phase === 'CARE_LOCK' || (state.phase === 'IDLE' && state.previewWidget))
     if (!state || !visible) {
@@ -310,13 +360,14 @@ import type { WidgetState } from './session'
     toggle.textContent = minimized ? '+' : '−'
     toggle.setAttribute('aria-label', minimized ? 'Expand Penny' : 'Minimize Penny')
     toggle.setAttribute('aria-expanded', String(!minimized))
-    if (x !== undefined && y !== undefined) place(x, y)
+    applyAnchor()
   }
 
   toggle.onclick = () => {
     minimized = !minimized
     if (!minimized) renderedPath = undefined
     refresh()
+    saveLayout()
   }
   fog.onclick = async () => {
     if (!state) return
@@ -340,7 +391,6 @@ import type { WidgetState } from './session'
     pause.disabled = false
   }
 
-  let drag: { pointer: number; dx: number; dy: number } | undefined
   grip.onpointerdown = event => {
     if (event.button !== 0) return
     const rect = host.getBoundingClientRect()
@@ -349,15 +399,27 @@ import type { WidgetState } from './session'
     grip.setAttribute('aria-pressed', 'true')
   }
   grip.onpointermove = event => {
-    if (drag?.pointer === event.pointerId) place(event.clientX - drag.dx, event.clientY - drag.dy)
+    if (drag?.pointer !== event.pointerId) return
+    drag.moved = true
+    place(event.clientX - drag.dx, event.clientY - drag.dy)
   }
-  grip.onlostpointercapture = () => { drag = undefined; grip.removeAttribute('aria-pressed') }
+  grip.onpointerup = event => {
+    // Settle at the release point even if the last move event was dropped.
+    if (drag?.pointer === event.pointerId && drag.moved) place(event.clientX - drag.dx, event.clientY - drag.dy)
+  }
+  grip.onlostpointercapture = () => {
+    const moved = drag?.moved
+    drag = undefined
+    grip.removeAttribute('aria-pressed')
+    if (moved) saveLayout()
+  }
   grip.onkeydown = event => {
     const delta = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }[event.key]
     if (!delta) return
     event.preventDefault()
     const rect = host.getBoundingClientRect()
     place(rect.left + delta[0], rect.top + delta[1])
+    saveLayout()
   }
   function sync(next?: WidgetState) {
     if (lifetime.signal.aborted || !next || (state && next.step < state.step)) return
@@ -372,7 +434,12 @@ import type { WidgetState } from './session'
     if (id && sender.id === id && message?.channel === key) sync(message.state)
   }
   const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
-    if (runtime() && area === 'session' && changes.pennyWidgetState) {
+    if (!runtime() || area !== 'session') return
+    if (changes[layoutKey]) {
+      applyLayout(changes[layoutKey].newValue as Layout | undefined)
+      refresh()
+    }
+    if (changes.pennyWidgetState) {
       sync(changes.pennyWidgetState.newValue as WidgetState | undefined)
     }
   }
@@ -391,14 +458,14 @@ import type { WidgetState } from './session'
 
   const { signal } = lifetime
   addEventListener('resize', () => {
-    if (runtime() && host.isConnected && x !== undefined && y !== undefined) place(x, y)
+    if (runtime() && host.isConnected) applyAnchor()
   }, { signal })
   addEventListener('pagehide', event => { if (!event.persisted) dispose() }, { signal })
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void requestState()
+    if (!document.hidden) void loadLayout().then(requestState)
   }, { signal })
   // Chrome provides no reliable invalidation event to old content scripts. This
   // also checks idle tabs whose widget is currently offscreen.
   tick = window.setInterval(refresh, 1000)
-  void requestState()
+  void loadLayout().then(requestState)
 })()
